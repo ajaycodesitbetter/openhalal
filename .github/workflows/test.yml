@@ -19,6 +19,7 @@ jobs:
           node-version: 22
       - run: python scripts/validate_rules.py
       - run: python -m unittest scripts/test_validate_rules.py
+      - run: python -m unittest scripts/test_fetch_ocr_assets.py
       - run: cd python && python -m pytest -q tests
       - run: python -m pytest -q server/tests
       - run: python scripts/audit_patterns.py
@@ -31,6 +32,7 @@ jobs:
         with:
           node-version: 22
       - run: cd js && npm test
+      - run: node --test web/*.test.js
   dart:
     runs-on: ubuntu-latest
     steps:
