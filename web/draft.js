@@ -152,7 +152,7 @@
   }
 
   function createDraft() {
-    return { text: '', kind: 'empty', photo: false, confidence: null, truncated: false, linked: false, product: null, pending: null, held: [], shown: [], epoch: 0 };
+    return { text: '', kind: 'empty', photo: false, confidence: null, truncated: false, linked: false, derived: false, product: null, pending: null, held: [], shown: [], epoch: 0 };
   }
 
   // The one transition. Everything else in here is a named way into it.
@@ -186,6 +186,10 @@
     // and it stops where the text stops being the link's: a keystroke makes it the reader's own.
     next.linked = Boolean(next.linked)
       && (next.kind === 'photoPending' || next.kind === 'photoConfirmed' || next.kind === 'shared');
+    // Text that came out of a barcode answer and was then edited by hand is no longer the
+    // product's text: the tags that decided the verdict are gone with the product. That fact
+    // outlives the keystrokes that follow it, and it ends when new text arrives whole.
+    next.derived = Boolean(next.derived) && next.kind === 'typed';
     // The text awaiting confirmation is held, not just flagged, so any path can
     // compare what it is about to check with what is still waiting.
     next.pending = next.kind === 'photoPending' ? next.text : null;
@@ -330,6 +334,9 @@
       text: value,
       kind: photo ? 'photoPending' : (value.trim() ? 'typed' : 'empty'),
       photo: photo,
+      // An edit of a barcode answer ends the product and starts text the page can only check
+      // as words, so the verdict says that rather than reading as a claim about the product.
+      derived: Boolean(state.kind === 'barcode' || state.derived),
       // A keystroke makes the text the reader's own, whatever the text was before, so the
       // link's line goes with it: a line that credited the reader's words to the link would
       // be the same lie in the other direction.
@@ -373,7 +380,7 @@
     }
     // A review can end by being replaced rather than discarded, and the transition
     // remembers what it held without this path having to say so.
-    return commit(state, Object.assign({ text: value, kind: kind, photo: false,
+    return commit(state, Object.assign({ text: value, kind: kind, photo: false, derived: false,
       linked: Boolean(extra && extra.linked === true) }, extra || {}));
   }
 

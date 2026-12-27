@@ -829,7 +829,7 @@
     // data the verdict came from: a barcode's tags, or text the reader typed and can see. Text
     // that arrived some other way, by photo or by link, is a claim about that text, so it says
     // so. This is the rule the maintainer's two failures are both instances of.
-    if (verdict === 'no_forbidden' && (draft.photo || draft.linked)) {
+    if (verdict === 'no_forbidden' && (draft.photo || draft.linked || draft.derived)) {
       return draft.photo ? (PHOTO_TITLES[L] || PHOTO_TITLES.en) : (LINK_TITLES[L] || LINK_TITLES.en);
     }
     return TITLES[L][verdict];
@@ -1206,6 +1206,7 @@
     // what is in the box, and Check must not bring the old product back over it.
     $('ean').value = '';
     commit({ text: result.text, kind: 'photoPending', photo: true, confidence: result.confidence,
+      derived: false,
       truncated: Boolean(result.truncated), fromPhoto: true,
       // The text that just arrived is this photo's, not the link's the box may have been
       // showing: the line would attribute it to a link that never carried it.

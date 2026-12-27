@@ -2877,3 +2877,51 @@ test('text that arrived by link gets the text-alone headline', async () => {
   assert.ok(/Nothing found in the text alone/.test(html), 'and the headline says what was checked');
   assert.ok(!/No forbidden ingredient found/.test(html), 'not the plain one');
 });
+
+// Muse's case, on the current head: a barcode answer whose haram came from the product's tags,
+// edited by one character. The tags go with the product, so the verdict must not read as a
+// claim about the product any more.
+test('editing a barcode answer says the verdict is the text\'s alone', async () => {
+  const p = await open({
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : Promise.resolve({ json: async () => ({ status: 1, product: {
+        product_name: 'Gummies', ingredients_text: 'sugar, salt',
+        labels_tags: [], additives_tags: [], ingredients_tags: ['en:pork-gelatin'] } }) })),
+  });
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  await tick();
+  assert.ok(/verdict haram/.test(p.$('out').innerHTML), 'the barcode answer is haram');
+
+  p.type('sugar, salts');
+  await tick();
+  await tick();
+  const html = p.$('out').innerHTML;
+  assert.ok(/verdict no_forbidden/.test(html), 'the edited words find nothing');
+  assert.ok(!/Gummies/.test(html), 'the product name is gone with the product');
+  assert.ok(/Nothing found in the text alone/.test(html), 'and the headline says the verdict is the text\'s');
+  assert.ok(!/No forbidden ingredient found/.test(html), 'not the plain one');
+});
+
+// And the other half of Muse's point, which is the maintainer's own decision: after an edit the
+// page says nothing about where a shared link's text came from.
+test('after an edit of a link\'s text the page says nothing about the link', async () => {
+  const p = await open({
+    hash: '#text=' + encodeURIComponent('sugar, salt'),
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : Promise.resolve({ json: async () => ({ status: 0 }) })),
+  });
+  await tick();
+  await tick();
+  assert.ok(/text alone/i.test(p.$('out').innerHTML), 'the link line is there before the edit');
+  p.type('sugar, salt, water');
+  await tick();
+  await tick();
+  const html = p.$('out').innerHTML;
+  assert.ok(p.state().verdict, 'the edited text is checked');
+  assert.ok(!/text alone/i.test(html), 'and the link line is gone');
+  assert.ok(/No forbidden ingredient found/.test(html), 'with the plain headline, on text the reader now owns');
+});
