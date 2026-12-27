@@ -2583,3 +2583,34 @@ test('a link whose text the page remembers keeps the line through the confirmati
   assert.ok(p.state().verdict, 'the confirmed text is checked');
   assert.ok(/text alone/i.test(p.$('out').innerHTML), 'and the line came with the link');
 });
+
+// A keystroke makes the text the reader's own, and the line belongs to the link's text. A
+// photo link is the case where that could slip: an edit there reopens the review rather
+// than becoming typed text, so the line has to be dropped by the edit itself.
+test('editing a confirmed photo link takes the line away', async () => {
+  const fetchImpl = (url) => (String(url).includes('rules.json')
+    ? Promise.resolve({ json: async () => RULES })
+    : Promise.resolve({ json: async () => ({ status: 0 }) }));
+  const p = await open({ hash: '#text=' + encodeURIComponent('sugar, salt') + '&photo=1', fetch: fetchImpl });
+  await tick();
+  await tick();
+  if (!p.state().verdict) {
+    p.click('photo-check');
+    await tick();
+    await tick();
+  }
+  assert.ok(p.state().verdict, 'the photo link is checked');
+  assert.ok(/text alone/i.test(p.$('out').innerHTML), 'and it says text alone');
+
+  p.type('sugar, salt, pork gelatin');
+  await tick();
+  // The edit reopens the review, so the verdict has to be drawn again for the assertion to
+  // mean anything: with no verdict on screen the line's absence would prove nothing.
+  if (p.state().review) {
+    p.click('photo-check');
+    await tick();
+    await tick();
+  }
+  assert.ok(p.state().verdict, 'the edited text is checked');
+  assert.ok(!/text alone/i.test(p.$('out').innerHTML), 'and the line went with the keystroke');
+});

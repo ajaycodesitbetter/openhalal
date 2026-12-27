@@ -330,6 +330,10 @@
       text: value,
       kind: photo ? 'photoPending' : (value.trim() ? 'typed' : 'empty'),
       photo: photo,
+      // A keystroke makes the text the reader's own, whatever the text was before, so the
+      // link's line goes with it: a line that credited the reader's words to the link would
+      // be the same lie in the other direction.
+      linked: false,
     }, { typing: true });
   }
 
