@@ -297,12 +297,19 @@
     }
   }
 
+  // `options.steps` exists so a test can drive recognise itself rather than a helper
+  // standing in for it: the deadline has to be attached to the real path, and only a
+  // test that goes through recognise can fail when it is attached to the wrong phase.
+  // Production passes no steps and every one of them is the real thing. Each step is
+  // handed the control the deadline re-arms through, so an injected slow start can say
+  // it is working exactly where the recogniser's logger would.
   async function recognise(file, options) {
+    const injected = (options && options.steps) || {};
     return runWithStall(async function (control) {
-      await assertAssets();
-      const Tesseract = await loadTesseract();
-      const image = await prepareImage(file);
-      const worker = await openWorker(function () {
+      await (injected.assertAssets || assertAssets)(control);
+      const Tesseract = await (injected.loadTesseract || loadTesseract)(control);
+      const image = await (injected.prepareImage || prepareImage)(file, control);
+      const worker = await (injected.openWorker || openWorker)(function () {
         return Tesseract.createWorker(ASSETS.language, 1, {
           workerPath: absolute(ASSETS.worker),
           corePath: absolute(ASSETS.core),
@@ -316,7 +323,7 @@
             control.arm();
           },
         });
-      }, STALL_TIMEOUT_MS);
+      }, STALL_TIMEOUT_MS, control);
       try {
         const result = await worker.recognize(image);
         return toResult((result && result.data) || {});

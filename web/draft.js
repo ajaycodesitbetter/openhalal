@@ -152,7 +152,7 @@
   }
 
   function createDraft() {
-    return { text: '', kind: 'empty', photo: false, confidence: null, product: null, pending: null, held: [], shown: [], epoch: 0 };
+    return { text: '', kind: 'empty', photo: false, confidence: null, truncated: false, product: null, pending: null, held: [], shown: [], epoch: 0 };
   }
 
   // The one transition. Everything else in here is a named way into it.
@@ -174,6 +174,12 @@
     // Photo provenance only travels with the kinds that can carry it.
     if (PHOTO_KINDS.indexOf(next.kind) === -1) next.photo = false;
     if (!next.photo || (next.kind !== 'photoPending' && next.kind !== 'photoConfirmed')) next.confidence = null;
+    // The cut-list marker is a fact about the reading, so it belongs to the draft that
+    // holds the reading rather than to the page. It travels with the text through an
+    // edit and through confirmation, and it stops at the same boundary confidence does:
+    // a draft that is no longer a photo's has no reading to have been cut short.
+    next.truncated = Boolean(next.truncated) && next.photo
+      && (next.kind === 'photoPending' || next.kind === 'photoConfirmed');
 
     // The text awaiting confirmation is held, not just flagged, so any path can
     // compare what it is about to check with what is still waiting.

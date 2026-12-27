@@ -871,3 +871,29 @@ test('a barcode answer without an ingredient list is still a product result', ()
   assert.equal(check(state).verdict, 'halal_certified', 'the certification comes from the product, not from the text');
   assert.equal(D.shareFragment(state), null, 'there is no text to put in the link');
 });
+
+// The cut-list marker is a fact about the reading, so it lives on the draft that holds
+// the reading and not on the page: it has to survive an edit and a confirmation, and it
+// has to stop where the reading stops, or a text from somewhere else inherits a warning
+// about a photo it never came from.
+test('the cut-list marker rides on the photo draft, through an edit and a confirmation, and stops with it', () => {
+  let state = D.createDraft();
+  assert.equal(state.truncated, false, 'a fresh box has nothing cut short');
+  state = D.commit(state, {
+    text: 'sucre, gelatine de porc', kind: 'photoPending', photo: true,
+    confidence: 90, truncated: true, fromPhoto: true,
+  });
+  assert.equal(state.truncated, true, 'the reading landed cut short');
+  state = D.edit(state, 'sucre, gelatine de porc, aromes');
+  assert.equal(state.truncated, true, 'an edit to the same photo keeps it');
+  state = D.confirm(state);
+  assert.equal(state.kind, 'photoConfirmed');
+  assert.equal(state.truncated, true, 'confirmation does not clear it');
+  state = D.cancel(state);
+  assert.equal(state.truncated, false, 'a discarded photo has no reading left to be cut short');
+
+  const typed = D.commit(D.createDraft(), { text: 'sucre', kind: 'typed', photo: false, truncated: true });
+  assert.equal(typed.truncated, false, 'typed text cannot carry a photo reading marker');
+  const barcode = D.adopt(D.createDraft(), 'sucre, gelatine de porc', 'barcode');
+  assert.equal(barcode.truncated, false, 'a barcode answer never carries it');
+});

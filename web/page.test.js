@@ -1681,6 +1681,30 @@ test('the cut-list notice follows its own photo, through the review and an edit'
     'a text from another source does not inherit it');
 });
 
+// A reload brings the review back from sessionStorage, and the cut-list line has to come
+// back with it: the reader is looking at the same cut list, so the warning is still true.
+test('the cut-list line comes back with the review after a reload', async () => {
+  const storage = memoryStorage();
+  const ocr = makeOcr('sucre, gelatine de porc, arome');
+  ocr.recognise = async () => ({ text: 'sucre, gelatine de porc, arome', confidence: 90, truncated: true });
+  const fetchImpl = (url) => (String(url).includes('rules.json')
+    ? Promise.resolve({ json: async () => RULES })
+    : Promise.resolve({ json: async () => ({ status: 1, product: {
+      product_name: 'Gummies', ingredients_text: 'sucre, gelatine de porc, arome',
+      labels_tags: [], additives_tags: [], ingredients_tags: [] } }) }));
+
+  const first = await open({ ocr, fetch: fetchImpl, storage });
+  await first.photo();
+  assert.equal(first.state().review, true, 'the photo is in review');
+  assert.ok(/check the end of the list/i.test(first.$('photo-warning').textContent || ''),
+    'and the line is on the card before the reload');
+
+  const second = await open({ ocr, fetch: fetchImpl, storage });
+  assert.equal(second.state().review, true, 'the review comes back');
+  assert.ok(/check the end of the list/i.test(second.$('photo-warning').textContent || ''),
+    'and the cut-list line comes back with it');
+});
+
 // The name field belongs to the panel: once the panel is gone, an edited name is not
 // still "dirty", so the next product gets its suggestion instead of a blank field.
 test('a name typed before the box was cleared does not blank the next product name', async () => {

@@ -312,3 +312,40 @@ test('a hung start with no progress fails at the stall deadline', async () => {
     /timeout/,
   );
 });
+
+// The deadline has to be on the whole path, not on the helper that wraps it, so these
+// two go through recognise itself with its steps injected. If the deadline were armed
+// only around the worker, a hung asset check or a hung cold load would run forever and
+// the first of these would still pass while the second hung instead of failing.
+test('recognise survives a slow start that keeps reporting progress', async () => {
+  const started = Date.now();
+  const result = await OCR.recognise({ name: 'label.jpg' }, {
+    stallMs: 50,
+    steps: {
+      assertAssets: async (control) => { control.arm(); },
+      loadTesseract: async (control) => {
+        for (let step = 0; step < 40; step += 1) {
+          control.arm();
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+        return {};
+      },
+      prepareImage: async () => ({}),
+      openWorker: async () => ({ recognize: async () => ({ data: { text: 'sucre', confidence: 91 } }), terminate: async () => {} }),
+    },
+  });
+  assert.equal(result.text, 'sucre', 'a read that keeps reporting progress is not cut off');
+  assert.ok(Date.now() - started >= 200, 'and it really did run past several deadlines');
+});
+
+// Bounded, so that a deadline attached to the wrong phase fails this test instead of
+// hanging the run: without the fix the asset check is outside the watch and never returns.
+test('recognise fails at the deadline when the asset check hangs', { timeout: 3000 }, async () => {
+  await assert.rejects(
+    () => OCR.recognise({ name: 'label.jpg' }, {
+      stallMs: 40,
+      steps: { assertAssets: () => new Promise(() => {}) },
+    }),
+    /timeout/,
+  );
+});

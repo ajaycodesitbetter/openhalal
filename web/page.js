@@ -532,9 +532,6 @@
       notice = null;
     }
     draft = next;
-    // The cut-list line belongs to the photo it came from: a draft that is not a photo's
-    // does not inherit it.
-    if (!next.photo) truncatedPhoto = false;
     // A new state is the thing the next result will belong to, so the panel may show again.
     requestHidResult = false;
     remember(draft.kind === 'photoPending' ? { text: draft.text, shown: draft.shown } : null);
@@ -592,6 +589,9 @@
       sessionStorage.setItem(PENDING_KEY, JSON.stringify({
         text: pending === null ? null : pending.text,
         shown: pending === null || !Array.isArray(pending.shown) ? [] : pending.shown,
+        // The cut-list marker is part of the review, so a reload brings it back with
+        // the text: a reader who reloads is still looking at the same cut list.
+        truncated: draft.truncated === true,
         stamp: stamp,
       }));
       sessionStorage.setItem(PENDING_STAMP, stamp);
@@ -605,6 +605,7 @@
     let text = null;
     let held = [];
     let shown = [];
+    let truncated = false;
     try {
       const stamp = sessionStorage.getItem(HELD_STAMP);
       const raw = sessionStorage.getItem(HELD_KEY);
@@ -623,10 +624,11 @@
       if (stored && stored.stamp === stamp && typeof stored.text === 'string') {
         text = stored.text;
         shown = Array.isArray(stored.shown) ? stored.shown.filter((key) => typeof key === 'string') : [];
+        truncated = stored.truncated === true;
       }
     } catch (_) { /* a payload that will not parse says nothing */ }
     if (text === null && held.length === 0) return null;
-    return { text: text, held: held, shown: shown };
+    return { text: text, held: held, shown: shown, truncated: truncated };
   }
 
   function abandonRequest() {
@@ -723,7 +725,6 @@
   // Whether the photo this verdict came from was cut, which is a fact about the source,
   // not about the words: an edit keeps the line, and text from anywhere else never
   // inherits it. Cleared when the draft stops being a photo's.
-  let truncatedPhoto = false;
 
   function renderNotice() {
     const el = $('photo-status');
@@ -753,7 +754,7 @@
     if (!open) return;
     // The cut-list line is shown while the text is still in review as well as next to
     // the verdict, because the reader confirms it from this card.
-    $('photo-warning').textContent = truncatedPhoto ? photoWarning() + ' ' + cutNotice() : photoWarning();
+    $('photo-warning').textContent = draft.truncated ? photoWarning() + ' ' + cutNotice() : photoWarning();
     $('photo-check').textContent = uiText('photoConfirm', 'Check this text');
     $('photo-cancel').textContent = uiText('photoCancel', 'Discard the photo text');
   }
@@ -769,7 +770,7 @@
     const { r, product } = shown;
     const sub = SUBS[L][r.verdict] || '';
     const warning = draft.photo ? `<p class="photo-verdict-warning">${esc(photoWarning())}</p>` : '';
-    const cut = truncatedPhoto && draft.photo
+    const cut = draft.truncated && draft.photo
       ? `<p class="photo-verdict-warning">${esc(cutNotice())}</p>`
       : '';
     $('out').innerHTML =
@@ -1044,9 +1045,10 @@
       return;
     }
     finishRequest(request);
-    // Set before the commit so the review card the commit draws already carries the line.
-    truncatedPhoto = Boolean(result.truncated);
-    commit({ text: result.text, kind: 'photoPending', photo: true, confidence: result.confidence, fromPhoto: true });
+    // The marker goes in with the reading, so the review card the commit draws already
+    // carries the line, and it lives on the draft from here on.
+    commit({ text: result.text, kind: 'photoPending', photo: true, confidence: result.confidence,
+      truncated: Boolean(result.truncated), fromPhoto: true });
     resetEditor();
     // A cut list is worse than a doubtful read: the end of it was never seen. Either way
     // the text is under review, and the line says which of the two it is.
@@ -1340,7 +1342,8 @@
   // came with it are still restored into the tombstone: a link carrying one of them is
   // then recognised instead of being checked as something new.
   if (capturesPreEdit && storedPending && typeof storedPending.text === 'string') {
-    commit({ text: storedPending.text, kind: 'photoPending', photo: true, held: restoredHeld, shown: storedPending.shown });
+    commit({ text: storedPending.text, kind: 'photoPending', photo: true, held: restoredHeld,
+      shown: storedPending.shown, truncated: storedPending.truncated === true });
   } else {
     const shared = parseHash();
     // The tombstone comes back before the text does, so a fragment the page opens
