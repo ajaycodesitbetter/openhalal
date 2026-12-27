@@ -2776,6 +2776,8 @@ test('a reload of a barcode answer is a text verdict, not a product one', async 
   assert.ok(p.state().verdict, 'the restored text is checked');
   assert.ok(!/Gummies/.test(p.$('out').innerHTML), 'and no product name is claimed');
   assert.ok(/text alone/i.test(p.$('out').innerHTML), 'the link line says what was checked');
+  assert.ok(!/No forbidden ingredient found/.test(p.$('out').innerHTML),
+    'and the headline does not claim the product is clean');
 });
 
 // The help line keeps the recognition's own reason in front of it, in the page's language.

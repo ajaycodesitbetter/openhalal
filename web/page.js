@@ -65,6 +65,11 @@
   // headline is where that distinction has to be. It is not a guarantee about the verdict:
   // a misread word can hide a forbidden ingredient, as GELATIN read as LATIN did, and the
   // headline is what stops that from reading as a clean label.
+  const LINK_TITLES = {
+    en: 'Nothing found in the text alone',
+    fr: 'Rien de trouvé dans le texte seul',
+    ar: 'لم يُعثر على شيء في النص وحده',
+  };
   const PHOTO_TITLES = {
     en: 'Nothing found in the text we could read',
     fr: 'Rien de trouvé dans le texte que nous avons pu lire',
@@ -816,9 +821,13 @@
 
   function photoHeadline(verdict) {
     const L = $('lang').value;
-    // Only a photo's text can be misread, so only there does "nothing found" need saying
-    // more precisely. An edit keeps the text a photo's, so the headline stays as it is.
-    if (draft.photo && verdict === 'no_forbidden') return PHOTO_TITLES[L] || PHOTO_TITLES.en;
+    // "Nothing found" is a claim about the product. It is only true where the page holds the
+    // data the verdict came from: a barcode's tags, or text the reader typed and can see. Text
+    // that arrived some other way, by photo or by link, is a claim about that text, so it says
+    // so. This is the rule the maintainer's two failures are both instances of.
+    if (verdict === 'no_forbidden' && (draft.photo || draft.linked)) {
+      return draft.photo ? (PHOTO_TITLES[L] || PHOTO_TITLES.en) : (LINK_TITLES[L] || LINK_TITLES.en);
+    }
     return TITLES[L][verdict];
   }
 
@@ -884,10 +893,8 @@
       if (fragment) {
         const want = `#text=${encodeURIComponent(encodable(fragment.text))}`
           + `${fragment.photo ? '&photo=1' : ''}${fragment.truncated ? '&cut=1' : ''}`;
-        if (location.hash !== want) {
-          history.replaceState(null, '', base + want);
-          pageWrittenHash = want;
-        }
+        pageWrittenHash = want;
+        if (location.hash !== want) history.replaceState(null, '', base + want);
         return;
       }
     } catch (_) {
@@ -1003,6 +1010,10 @@
     // An untrusted edit is not the reader's either, whatever the field agreed with
     // before it: the same rule as a missing capture, and it fails towards review.
     if (!event.isTrusted || !editorFocused || OpenHalalDraft.unauthored(draft, before, capturesPreEdit)) {
+      // An event that changed nothing is not an edit, whatever dispatched it. Treating one as
+      // an edit turned a barcode draft into typed text and dropped the tags that made the
+      // verdict, with the reader's text untouched.
+      if (value === draft.text) return;
       const next = OpenHalalDraft.reconcile(draft, value);
       adoptState(next === draft ? OpenHalalDraft.edit(draft, value) : next);
       clearCopyFeedback();
@@ -1157,7 +1168,7 @@
         key: 'photoFailureHelp',
         // English has no UI entry of its own: the page's English is the fallback, and the
         // module's reason goes in front of whichever language answers.
-        fallback: 'Edit the text, or press Check, to see the verdict for the text that is there.',
+        fallback: 'Edit the text, or press Check, to check what is in the box.',
         prefix: said,
         kind: 'err',
       });
@@ -1186,6 +1197,9 @@
     finishRequest(request);
     // The marker goes in with the reading, so the review card the commit draws already
     // carries the line, and it lives on the draft from here on.
+    // The text that just arrived is the photo's, so the code in the field no longer describes
+    // what is in the box, and Check must not bring the old product back over it.
+    $('ean').value = '';
     commit({ text: result.text, kind: 'photoPending', photo: true, confidence: result.confidence,
       truncated: Boolean(result.truncated), fromPhoto: true,
       // The text that just arrived is this photo's, not the link's the box may have been
@@ -1287,6 +1301,7 @@
       // status: 1 promises a product. Without one there is nothing to check and nothing to
       // say, so the panel would sit empty with no reason given; the reader gets the reason.
       if (!p || !Object.keys(p).length) {
+        clearSubmittedCode();
         setNotice({ source: 'scan', key: 'noProduct',
           fallback: 'Open Food Facts answered without a product for this code. Check the ingredients instead.',
           kind: 'err' });
@@ -1578,11 +1593,13 @@
       // onto the draft rather than through a transition - even a quiet one bumps the epoch,
       // and a lookup still running on this page is still the reader's.
       if (shared.truncated && !draft.truncated) {
-        draft = Object.assign({}, draft, { truncated: true });
+        // The link's text is the text on screen, so the line belongs here too, and the
+        // review keeps its held texts: this path writes the draft directly, so it says both.
+        draft = Object.assign({}, draft, { truncated: true, linked: true });
         // The card is drawn from the draft, so it has to be redrawn for the line to appear,
         // and what was drawn has to be stored: a reload reads the stored review, and a
         // warning the reader can see now but not after a reload is a warning that moved.
-        remember({ text: draft.text, shown: draft.shown });
+        remember({ text: draft.text, shown: draft.shown, held: draft.held });
         render();
       } else {
         renderHash();
