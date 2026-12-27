@@ -1315,6 +1315,14 @@
   $('photo-cancel').addEventListener('click', cancelPhoto);
   $('go').addEventListener('click', runBarcode);
   $('ean').addEventListener('keydown', (e) => { if (e.key === 'Enter') runBarcode(); });
+  // A finished lookup's line describes the code that was looked up, so editing the field
+  // ends it: the reader changing the code is not the reader asking about the old one.
+  $('ean').addEventListener('input', () => {
+    if (notice && notice.source === 'scan') {
+      notice = null;
+      renderNotice();
+    }
+  });
 
   $('lang').addEventListener('change', () => {
     try { localStorage.setItem('openhalal-ui-language', $('lang').value); } catch (_) { /* optional */ }
@@ -1456,7 +1464,11 @@
       // being pending does not mean the page decoded this text itself: a marker saying the
       // list was cut is a warning, and dropping it is the wrong way round. It is only ever
       // added here, never taken away, and the review stays open either way.
-      if (shared.truncated && !draft.truncated) commit({ truncated: true });
+      // Quiet: the text has not changed, so a lookup still running on this page is still
+      // the reader's. Only the warning is added.
+      if (shared.truncated && !draft.truncated) {
+        adoptState(OpenHalalDraft.commit(draft, { truncated: true }), true);
+      }
       renderHash();
       return;
     }

@@ -2416,3 +2416,60 @@ test('a same-text link adds a cut marker to a review without confirming it', asy
   assert.ok(/check the end of the list/i.test(p.$('photo-warning').textContent || ''),
     'and the marker it brought is on the card');
 });
+
+// A finished lookup's line describes the code that was looked up: editing the field ends it.
+test('editing the barcode field dismisses a finished lookup line', async () => {
+  const p = await open({
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : Promise.resolve({ json: async () => ({ status: 0 }) })),
+  });
+  p.type('water, sugar, salt');
+  await tick();
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  await tick();
+  assert.ok(/not found/i.test(p.$('photo-status').textContent || ''), 'the failure is reported');
+  const field = p.$('ean');
+  field.value = '';
+  fire(field, 'input');
+  await tick();
+  assert.equal(p.$('photo-status').textContent, '', 'and editing the field takes the line with it');
+});
+
+// A same-text link adds a warning and nothing else: a lookup still running on this page is
+// still the reader's, so it must not be thrown away.
+test('a same-text link adding the marker does not discard a running lookup', async () => {
+  let release = null;
+  const pending = new Promise((resolve) => { release = resolve; });
+  const ocr = makeOcr('sugar, salt');
+  ocr.recognise = async () => ({ text: 'sugar, salt', confidence: 90, truncated: false });
+  const p = await open({
+    ocr,
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : pending),
+  });
+  await p.photo();
+  await tick();
+  assert.equal(p.state().review, true, 'the photo text is under review');
+
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+
+  p.win.location.hash = '#text=' + encodeURIComponent('sugar, salt') + '&photo=1&cut=1';
+  fire(p.win, 'hashchange');
+  await tick();
+  assert.ok(/check the end of the list/i.test(p.$('photo-warning').textContent || ''),
+    'the marker is on the card');
+
+  release({ json: async () => ({ status: 1, product: {
+    product_name: 'Gummies', ingredients_text: 'sugar, salt',
+    labels_tags: [], additives_tags: [], ingredients_tags: [] } }) });
+  await tick();
+  await tick();
+  assert.ok(/Gummies|sugar, salt/.test(p.$('ing').value + p.$('out').innerHTML),
+    'and the lookup that was running still landed');
+});
