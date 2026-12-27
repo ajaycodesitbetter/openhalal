@@ -142,6 +142,8 @@
     "lookingUp": "Recherche du code-barres…",
     "notFound": "Produit introuvable dans Open Food Facts. Le champ est vide : appuyez sur Vérifier pour vérifier les ingrédients.",
     "unavailable": "Impossible de joindre Open Food Facts. Le champ est vide : appuyez sur Vérifier pour vérifier les ingrédients.",
+    "notFoundKept": "Produit introuvable dans Open Food Facts. Vérifier relancera cette recherche : videz le champ pour vérifier plutôt les ingrédients.",
+    "unavailableKept": "Impossible de joindre Open Food Facts. Vérifier relancera cette recherche : videz le champ pour vérifier plutôt les ingrédients.",
     "rulesFailed": "Les règles n’ont pas pu être chargées : rien ne peut être vérifié. Rechargez la page pour réessayer."
   },
   "ar": {
@@ -190,6 +192,8 @@
     "lookingUp": "جارٍ البحث عن الرمز الشريطي…",
     "notFound": "لم يُعثر على المنتج في Open Food Facts. الحقل فارغ: اضغط على تحقّق للتحقّق من المكوّنات.",
     "unavailable": "تعذّر الاتصال بخدمة Open Food Facts. الحقل فارغ: اضغط على تحقّق للتحقّق من المكوّنات.",
+    "notFoundKept": "لم يُعثر على المنتج في Open Food Facts. سيُعيد تحقّق البحث عن هذا الرمز: أفرغ الحقل لتتحقّق من المكوّنات بدلاً من ذلك.",
+    "unavailableKept": "تعذّر الاتصال بخدمة Open Food Facts. سيُعيد تحقّق البحث عن هذا الرمز: أفرغ الحقل لتتحقّق من المكوّنات بدلاً من ذلك.",
     "rulesFailed": "تعذّر تحميل القواعد، فلا يمكن التحقّق من أي شيء. أعد تحميل الصفحة للمحاولة مرة أخرى."
   }
 };
@@ -1135,7 +1139,14 @@
   let lastSubmittedCode = null;
 
   function clearSubmittedCode() {
-    if (lastSubmittedCode && $('ean').value.replace(/\D/g, '') === lastSubmittedCode) $('ean').value = '';
+    if (lastSubmittedCode && $('ean').value.replace(/\D/g, '') === lastSubmittedCode) {
+      $('ean').value = '';
+      return true;
+    }
+    // The reader has typed or scanned something since, so the field is theirs: it is left
+    // alone, and the line has to say so rather than promise a Check that would look the
+    // new code up instead of the ingredients.
+    return false;
   }
 
   async function runBarcode() {
@@ -1177,10 +1188,14 @@
         // cleared out of the field. Leaving it there makes Check repeat the same failed
         // lookup, which is a way back the reader has to discover by clearing the field
         // themselves.
-        clearSubmittedCode();
-        // What the reader can do next, in the same breath as what went wrong: the field is
-        // clear now, so Check checks the ingredients.
-        setNotice({ source: 'ui', key: 'notFound', fallback: 'Product not found on Open Food Facts. The field is clear: press Check to check the ingredients instead.', kind: 'err' });
+        const cleared = clearSubmittedCode();
+        // What the reader can do next, in the same breath as what went wrong - and only
+        // what is true: the field is clear only when it still held the code that failed.
+        setNotice({ source: 'ui', key: cleared ? 'notFound' : 'notFoundKept',
+          fallback: cleared
+            ? 'Product not found on Open Food Facts. The field is clear: press Check to check the ingredients instead.'
+            : 'Product not found on Open Food Facts. Check will look this code up again: clear the field to check the ingredients instead.',
+          kind: 'err' });
         return;
       }
       const p = d.product;
@@ -1198,8 +1213,12 @@
       finishRequest(request);
       // Same as a lookup that found nothing: it stays hidden, the code that failed is
       // cleared, and Check falls through to the text.
-      clearSubmittedCode();
-      setNotice({ source: 'ui', key: 'unavailable', fallback: 'Open Food Facts could not be reached. The field is clear: press Check to check the ingredients instead.', kind: 'err' });
+      const cleared = clearSubmittedCode();
+      setNotice({ source: 'ui', key: cleared ? 'unavailable' : 'unavailableKept',
+        fallback: cleared
+          ? 'Open Food Facts could not be reached. The field is clear: press Check to check the ingredients instead.'
+          : 'Open Food Facts could not be reached. Check will look this code up again: clear the field to check the ingredients instead.',
+        kind: 'err' });
     }
   }
 

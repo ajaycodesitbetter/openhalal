@@ -2274,3 +2274,28 @@ test('a remembered photo text keeps the cut marker when a link brings it back', 
     'and the review card carries the cut line');
 });
 
+// The field is the reader's: a failure only clears the code it actually looked up, so the
+// line must not promise a Check that would look the new code up again.
+test('a failure that leaves a newer code in the field does not say the field is clear', async () => {
+  let release = null;
+  const pending = new Promise((resolve) => { release = resolve; });
+  const p = await open({
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : pending),
+  });
+  p.type('water, sugar, salt');
+  await tick();
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  p.$('ean').value = '5449000000996';
+  release({ json: async () => ({ status: 0 }) });
+  await tick();
+  await tick();
+  assert.equal(p.$('ean').value, '5449000000996', 'the newer code is left alone');
+  const line = p.$('photo-status').textContent || '';
+  assert.ok(/not found/i.test(line), 'the failure is still reported');
+  assert.ok(!/field is clear/i.test(line), 'and it does not claim the field is clear: ' + line);
+});
+
