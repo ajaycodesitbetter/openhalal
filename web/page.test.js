@@ -2392,7 +2392,10 @@ test('a failure does not say Check will look a never-submitted code up again', a
   await tick();
   await tick();
   const line = p.$('photo-status').textContent || '';
-  assert.ok(/look up the code in the field/i.test(line), 'it names the field, not a repeat: ' + line);
+  // The line now names the field's code as one that was never looked up, rather than saying
+  // Check will look up "the code in the field" in the same breath as a failure, which read as
+  // that code having failed.
+  assert.ok(/another one and has not been looked up/i.test(line), 'it names the field as never looked up: ' + line);
   assert.ok(!/again/i.test(line), 'and never claims a code was looked up before');
 });
 

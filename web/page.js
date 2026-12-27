@@ -160,7 +160,9 @@
     "notFound": "Produit introuvable dans Open Food Facts. Le champ est vide : appuyez sur Vérifier pour vérifier les ingrédients.",
     "unavailable": "Impossible de joindre Open Food Facts. Le champ est vide : appuyez sur Vérifier pour vérifier les ingrédients.",
     "notFoundKept": "Produit introuvable dans Open Food Facts. Vérifier recherche le code du champ : videz-le pour vérifier plutôt les ingrédients.",
+    "notFoundOther": "Produit introuvable dans Open Food Facts. Le code du champ est un autre code et n’a pas été recherché : appuyez sur Vérifier pour le rechercher, ou videz-le pour vérifier les ingrédients.",
     "unavailableKept": "Impossible de joindre Open Food Facts. Vérifier recherche le code du champ : videz-le pour vérifier plutôt les ingrédients.",
+    "unavailableOther": "Impossible de joindre Open Food Facts. Le code du champ est un autre code et n’a pas été recherché : appuyez sur Vérifier pour le rechercher, ou videz-le pour vérifier les ingrédients.",
     "rulesFailed": "Les règles n’ont pas pu être chargées : rien ne peut être vérifié. Rechargez la page pour réessayer."
   },
   "ar": {
@@ -212,7 +214,9 @@
     "notFound": "لم يُعثر على المنتج في Open Food Facts. الحقل فارغ: اضغط على تحقّق للتحقّق من المكوّنات.",
     "unavailable": "تعذّر الاتصال بخدمة Open Food Facts. الحقل فارغ: اضغط على تحقّق للتحقّق من المكوّنات.",
     "notFoundKept": "لم يُعثر على المنتج في Open Food Facts. يبحث تحقّق عن الرمز الموجود في الحقل: أفرغه لتتحقّق من المكوّنات بدلاً من ذلك.",
+    "notFoundOther": "لم يُعثر على المنتج في Open Food Facts. الرمز الموجود في الحقل رمز آخر ولم يُبحث عنه: اضغط تحقّق للبحث عنه، أو أفرغه لتتحقّق من المكوّنات.",
     "unavailableKept": "تعذّر الاتصال بخدمة Open Food Facts. يبحث تحقّق عن الرمز الموجود في الحقل: أفرغه لتتحقّق من المكوّنات بدلاً من ذلك.",
+    "unavailableOther": "تعذّر الاتصال بخدمة Open Food Facts. الرمز الموجود في الحقل رمز آخر ولم يُبحث عنه: اضغط تحقّق للبحث عنه، أو أفرغه لتتحقّق من المكوّنات.",
     "rulesFailed": "تعذّر تحميل القواعد، فلا يمكن التحقّق من أي شيء. أعد تحميل الصفحة للمحاولة مرة أخرى."
   }
 };
@@ -1290,10 +1294,18 @@
         // what is true. The field being empty is the fact that matters, not whether this
         // line emptied it: a reader who cleared it themselves has the same way back.
         const empty = !$('ean').value.replace(/\D/g, '');
-        setNotice({ source: 'scan', key: empty ? 'notFound' : 'notFoundKept',
+        // The line has to describe the field as it is. When the field holds a code that was
+        // never looked up, saying "Check will look up the code in the field" in the same breath
+        // as a failure reads as that code having failed.
+        // What the line says follows the field as it is now, not how it got there: an empty
+        // field is clear whoever emptied it, and a different code is one never looked up.
+        const other = !empty && $('ean').value.replace(/\D/g, '') !== code;
+        setNotice({ source: 'scan', key: empty ? 'notFound' : (other ? 'notFoundOther' : 'notFoundKept'),
           fallback: empty
             ? 'Product not found on Open Food Facts. The field is clear: press Check to check the ingredients instead.'
-            : 'Product not found on Open Food Facts. Check will look up the code in the field: clear it to check the ingredients instead.',
+            : (other
+              ? 'Product not found on Open Food Facts. The code in the field is another one and has not been looked up: press Check to look it up, or clear it to check the ingredients.'
+              : 'Product not found on Open Food Facts. Check will look up the code in the field: clear it to check the ingredients instead.'),
           kind: 'err' });
         return;
       }
@@ -1332,10 +1344,13 @@
       // cleared, and Check falls through to the text.
       const cleared = clearSubmittedCode();
       const empty = !$('ean').value.replace(/\D/g, '');
-      setNotice({ source: 'scan', key: empty ? 'unavailable' : 'unavailableKept',
+      const other = !empty && $('ean').value.replace(/\D/g, '') !== code;
+      setNotice({ source: 'scan', key: empty ? 'unavailable' : (other ? 'unavailableOther' : 'unavailableKept'),
         fallback: empty
           ? 'Open Food Facts could not be reached. The field is clear: press Check to check the ingredients instead.'
-          : 'Open Food Facts could not be reached. Check will look up the code in the field: clear it to check the ingredients instead.',
+          : (other
+            ? 'Open Food Facts could not be reached. The code in the field is another one and has not been looked up: press Check to look it up, or clear it to check the ingredients.'
+            : 'Open Food Facts could not be reached. Check will look up the code in the field: clear it to check the ingredients instead.'),
         kind: 'err' });
     }
   }
