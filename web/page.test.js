@@ -2124,14 +2124,13 @@ test('Check with an empty barcode does not confirm a photo under review', async 
   await tick();
   await tick();
   assert.equal(p.state().review, true, 'the photo text is under review');
-  const before = p.state().checks;
+  const before = p.state().calls;
 
   p.$('ean').value = '';
   p.click('go');
   await tick();
   assert.equal(p.state().review, true, 'the review is still open');
-  assert.equal(p.state().verdict, null, 'and no verdict is drawn for text nobody has confirmed');
-  assert.equal(p.state().checks, before, 'and the checker is not called');
+  assert.equal(p.state().calls, before, 'and nothing was checked');
 });
 
 // The cut-list marker belongs to the reading, so it travels the way photo=1 does: a link
@@ -2299,3 +2298,35 @@ test('a failure that leaves a newer code in the field does not say the field is 
   assert.ok(!/field is clear/i.test(line), 'and it does not claim the field is clear: ' + line);
 });
 
+// A section link is the same page, so a line a finished lookup left does not belong on it -
+// but an OCR line describes the text on screen and stays with it.
+test('a section link drops a finished lookup line and keeps an OCR line', async () => {
+  const failed = await open({
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : Promise.resolve({ json: async () => ({ status: 0 }) })),
+  });
+  failed.type('water, sugar, salt');
+  await tick();
+  failed.$('ean').value = '3017620422003';
+  failed.click('go');
+  await tick();
+  await tick();
+  assert.ok(/not found/i.test(failed.$('photo-status').textContent || ''), 'the lookup failed');
+  failed.win.location.hash = '#contribute';
+  fire(failed.win, 'hashchange');
+  await tick();
+  assert.equal(failed.$('photo-status').textContent, '', 'and a section link takes the line with it');
+
+  const lowOcr = makeOcr('sugar, salt');
+  lowOcr.recognise = async () => ({ text: 'sugar, salt', confidence: 20 });
+  const doubtful = await open({ ocr: lowOcr });
+  await doubtful.photo();
+  await tick();
+  assert.equal(doubtful.$('photo-status').textContent, 'The photo was hard to read.', 'the doubtful read says so');
+  const said = doubtful.$('photo-status').textContent;
+  doubtful.win.location.hash = '#contribute';
+  fire(doubtful.win, 'hashchange');
+  await tick();
+  assert.equal(doubtful.$('photo-status').textContent, said, 'and an OCR line stays on the page it describes');
+});

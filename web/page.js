@@ -1419,14 +1419,7 @@
       // A bare URL is a page that holds no text, so a lookup started on the page the
       // reader left cannot land here. A section link is the same page, with the same text
       // and the same request still the reader's, so nothing is settled for it.
-      if (!location.hash || location.hash === '#') { settleStrandedRequest(location.hash); return; }
-      // A section link keeps the page and the request that is still the reader's, but a line
-      // left by a lookup that has already finished belongs to the page they left, and it is
-      // not about the anchor they asked for.
-      if (!activeRequest && notice) {
-        notice = null;
-        renderNotice();
-      }
+      if (!location.hash || location.hash === '#') settleStrandedRequest(location.hash);
       return;
     }
     if (shared.broken) {
@@ -1440,6 +1433,13 @@
       // anchor the reader asked for is not a link with nothing in it: it stays.
       const textLink = /(^|[#&])text(=|&|$)/.test(location.hash);
       if (textLink) settleStrandedRequest(location.hash);
+      // A line left by a lookup that has already finished belongs to the page the reader
+      // left, not to the anchor they asked for. Only the page's own scan lines go: an
+      // OCR line describes the text on screen and stays with it.
+      else if (!activeRequest && notice && notice.source === 'ui') {
+        notice = null;
+        renderNotice();
+      }
       if (textLink && (draft.kind === 'photoPending' || !draft.text.trim())) stripHash();
       return;
     }
