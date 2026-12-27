@@ -269,22 +269,49 @@ test('a photo smaller than the long side still goes through the canvas', async (
   }
 });
 
-test('a worker that arrives after the timeout is terminated, and a retry gets its own', async () => {
+// The factory recognise builds asks the document where the assets are, so a test that
+// goes through the real openWorker needs a base URI to resolve against.
+function withBaseUri(run) {
+  const had = Object.prototype.hasOwnProperty.call(global, 'document');
+  const before = global.document;
+  global.document = { baseURI: 'https://example.test/web/' };
+  return Promise.resolve().then(run).finally(() => {
+    if (had) global.document = before; else delete global.document;
+  });
+}
+
+test('a worker that arrives after the read was abandoned is terminated, and a retry gets its own', () => withBaseUri(async () => {
   const terminated = [];
   let release;
   const late = new Promise((resolve) => { release = resolve; });
+  const base = {
+    assertAssets: async () => {},
+    prepareImage: async () => ({}),
+  };
 
-  await assert.rejects(() => OCR.openWorker(() => late, 10), /timeout/);
-  release({ terminate: () => terminated.push('late') });
+  // The read gives up on a creation that never reports progress.
+  // The ceiling is shortened here: creation is what hangs, and the ceiling is what owns
+  // creation, so the read gives up on it there rather than waiting the production eight
+  // minutes. The termination it then owes is the production path's.
+  await assert.rejects(() => OCR.recognise({}, {
+    stallMs: 30,
+    steps: Object.assign({ loadTesseract: async () => ({ createWorker: () => late }), creationCeilingMs: 60 }, base),
+  }), /timeout/);
+  release({ recognize: async () => ({ data: {} }), terminate: () => terminated.push('late') });
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(terminated, ['late'], 'the abandoned worker was left running');
 
-  const healthy = { terminate: () => terminated.push('healthy') };
-  assert.equal(await OCR.openWorker(() => Promise.resolve(healthy), 1000), healthy);
-  assert.deepEqual(terminated, ['late'], 'a worker that arrives in time must not be terminated');
+  // A creation that arrives in time is used, and terminated when the read is done.
+  const healthy = { recognize: async () => ({ data: { text: 'sucre', confidence: 90 } }), terminate: () => terminated.push('healthy') };
+  const result = await OCR.recognise({}, {
+    stallMs: 1000,
+    steps: Object.assign({ loadTesseract: async () => ({ createWorker: async () => healthy }) }, base),
+  });
+  assert.equal(result.text, 'sucre');
+  assert.deepEqual(terminated, ['late', 'healthy'], 'the healthy worker is terminated once the read is done');
 
-  await assert.rejects(() => OCR.openWorker(() => Promise.reject(new Error('boom')), 1000), /boom/);
-});
+  await assert.rejects(() => OCR.openWorker(() => Promise.reject(new Error('boom'))), /boom/);
+}));
 
 // The deadline covers the whole path, so a cold start that keeps reporting progress is
 // not cut off: this drives the same orchestration recognise uses, with a slow start.
@@ -349,3 +376,98 @@ test('recognise fails at the deadline when the asset check hangs', { timeout: 30
     /timeout/,
   );
 });
+
+// The worker's whole life belongs to the outer deadline. These two are the leaks that
+// follow when it does not: a read that times out while the worker is running, and a
+// start that loses the race and builds one anyway.
+test('a read that times out leaves no live worker', () => withBaseUri(async () => {
+  const terminated = [];
+  const worker = { recognize: () => new Promise(() => {}), terminate: () => terminated.push('worker') };
+  await assert.rejects(() => OCR.recognise({}, {
+    stallMs: 40,
+    steps: {
+      assertAssets: async () => {},
+      prepareImage: async () => ({}),
+      loadTesseract: async () => ({ createWorker: async () => worker }),
+    },
+  }), /timeout/);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(terminated, ['worker'], 'the worker the caller no longer holds is terminated');
+}));
+
+test('a start that loses the race never builds a worker', () => withBaseUri(async () => {
+  let built = 0;
+  await assert.rejects(() => OCR.recognise({}, {
+    stallMs: 40,
+    steps: {
+      assertAssets: async () => {},
+      prepareImage: () => new Promise((resolve) => setTimeout(resolve, 80)),
+      loadTesseract: async () => ({
+        createWorker: async () => {
+          built += 1;
+          return { recognize: async () => ({ data: {} }), terminate: async () => {} };
+        },
+      }),
+    },
+  }), /timeout/);
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(built, 0, 'nothing was constructed after the caller gave up');
+}));
+
+// The one slow test in this file, and it has to be slow: the bug was a flat twenty-second
+// cap on creation, so a scaled-down deadline would not have caught it. A phone fetching
+// the core and the language data over a slow connection is the case this protects, and
+// it reports progress the whole way, which is what the stall watch is for.
+test('a creation slower than the old twenty-second cap succeeds while it reports progress',
+  { timeout: 90000 }, () => withBaseUri(async () => {
+    const slice = 100;
+    const total = OCR.STALL_TIMEOUT_MS + 1500;
+    const worker = { recognize: async () => ({ data: { text: 'sucre', confidence: 90 } }), terminate: async () => {} };
+    const result = await OCR.recognise({ name: 'label.jpg' }, {
+      stallMs: OCR.STALL_TIMEOUT_MS,
+      steps: {
+        assertAssets: async () => {},
+        prepareImage: async () => ({}),
+        loadTesseract: async () => ({
+          createWorker: async (lang, oem, config) => {
+            for (let waited = 0; waited < total; waited += slice) {
+              await new Promise((resolve) => setTimeout(resolve, slice));
+              if (config && config.logger) config.logger({ status: 'loading language traineddata' });
+            }
+            return worker;
+          },
+        }),
+      },
+    });
+    assert.equal(result.text, 'sucre', 'a creation that keeps reporting progress is not cut off');
+  }));
+
+// The ceiling is the number that has to be right, so it is checked against the download
+// it exists for: every byte the manifest pins, at a slow-3G rate.
+test('the creation ceiling covers a slow-3G download of every asset', () => {
+  const bytes = MANIFEST.assets.reduce((sum, asset) => sum + asset.bytes, 0);
+  const slow3gBytesPerSecond = 50 * 1024;
+  const seconds = bytes / slow3gBytesPerSecond;
+  assert.ok(OCR.CREATION_CEILING_MS >= seconds * 1000,
+    `the ceiling must cover the ${Math.round(seconds)}s download at slow 3G, and it is ${OCR.CREATION_CEILING_MS}ms`);
+});
+
+// The recogniser reads the language data in full before it says anything, so creation has
+// no progress to report: a stall deadline running during it would kill a download that is
+// working. The ceiling owns that phase instead.
+test('a creation slower than the stall deadline is not cut off, because it cannot report progress', () => withBaseUri(async () => {
+  const result = await OCR.recognise({}, {
+    stallMs: 40,
+    steps: {
+      assertAssets: async () => {},
+      prepareImage: async () => ({}),
+      loadTesseract: async () => ({
+        createWorker: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 160));
+          return { recognize: async () => ({ data: { text: 'sucre', confidence: 90 } }), terminate: async () => {} };
+        },
+      }),
+    },
+  });
+  assert.equal(result.text, 'sucre', 'a download that cannot report progress is not mistaken for a wedged one');
+}));

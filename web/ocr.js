@@ -56,12 +56,20 @@
   const MAX_SIDE = 1600;
   // A bound on absurd inputs, checked before anything is decoded.
   const MAX_FILE_BYTES = 40 * 1024 * 1024;
-  const LOAD_TIMEOUT_MS = 20000;
-  const RECOGNISE_TIMEOUT_MS = 60000;
   // The recogniser reports progress as it works, so the deadline that matters is time
   // without progress rather than a wall clock: a slow phone that is still reading is not
   // cut off, and a worker that has stopped saying anything is.
   const STALL_TIMEOUT_MS = 20000;
+  // Creation gets an absolute ceiling of its own, and it is generous on purpose. The
+  // recogniser reads the core and the language data in full before it reports any
+  // advancement, so a progress-based deadline cannot tell a slow download that is working
+  // from a dead one: progress is the wrong signal for this phase. A wall clock is the
+  // right one, and the number comes from the download itself. The manifest pins 16,023,152
+  // bytes across nine files; a 400 kbit/s connection - slow 3G, roughly 50 KiB/s - moves
+  // that in about 313 seconds. Eight minutes is half again that headroom, so a phone on a
+  // bad train connection finishes, and a creation that is truly dead still ends inside the
+  // time a reader would wait before giving up on the page.
+  const CREATION_CEILING_MS = 480000;
   const ENCODE_TIMEOUT_MS = 15000;
 
   // Words the demo shows. They live here rather than in index.html because
@@ -236,16 +244,35 @@
     return blob;
   }
 
-  // A worker that becomes ready after the timeout is still terminated, so a
-  // failed scan cannot leave one running behind the next attempt. A creation that
-  // fails outright rejects with its own error.
-  async function openWorker(create, timeoutMs) {
-    let abandoned = false;
-    const creating = Promise.resolve().then(create);
+  // A worker has no deadline of its own. Creation is the slowest part of a cold read on
+  // a phone - the core and the language data are megabytes - and it is the phase that
+  // reports progress, so the only limit that fits it is the stall watch: a creation that
+  // keeps saying it is working is not cut off, and one that stops saying anything runs
+  // out with everything else. An inner wall clock here fired first at twenty seconds and
+  // killed reads that were making progress, which is the bug this shape removes.
+  // A worker that becomes ready after the read was abandoned is still terminated, so a
+  // failed scan cannot leave one running behind the next attempt. `isAbandoned` is how
+  // the caller reports that: it is a question, asked once, when the worker arrives.
+  async function openWorker(create, isAbandoned, ceilingMs) {
+    const abandoned = function () { return typeof isAbandoned === 'function' && isAbandoned(); };
+    let ceilingFired = false;
+    // A read that has already given up never starts a worker: the caller is gone, and a
+    // worker built for nobody is a megabyte of wasm running on someone's phone with no
+    // one holding the handle to kill it.
+    if (abandoned()) return null;
+    const creating = Promise.resolve().then(function () {
+      // Asked again here because the abandonment can happen between the check above and
+      // this microtask, and that is the gap a caller returning leaves open.
+      if (abandoned()) return null;
+      return create();
+    });
     creating.then(function (late) {
-      if (abandoned) late.terminate();
+      if (late && (abandoned() || ceilingFired)) late.terminate();
     }, function () {});
-    return withTimeout(creating, timeoutMs, function () { abandoned = true; });
+    // The ceiling is a policy number, not a behaviour: a test may shorten it to prove the
+    // abandonment and termination paths without waiting eight minutes, and every other
+    // line of this function is the production one.
+    return withTimeout(creating, ceilingMs || CREATION_CEILING_MS, function () { ceilingFired = true; });
   }
 
   // A promise that rejects when `ms` passes without a re-arm. The caller arms it, and
@@ -284,7 +311,18 @@
     const settings = options || {};
     const progress = settings.onProgress || function () {};
     const stall = stallWatch(settings.stallMs || STALL_TIMEOUT_MS);
-    const control = { progress: progress, arm: function () { stall.arm(); } };
+    // Work that outlives the deadline is abandoned, not cancelled: the losing promise
+    // cannot be stopped, so it is told to clean up after itself instead. A worker created
+    // after the read gave up is the case that matters, and it is a megabyte of wasm left
+    // running on someone's phone if nobody says so.
+    const abandoners = [];
+    const control = {
+      progress: progress,
+      arm: function () { stall.arm(); },
+      onAbandon: function (fn) { abandoners.push(fn); },
+      // Suspends the deadline for a phase the ceiling owns instead.
+      hold: function () { stall.stop(); },
+    };
     // Armed before the first step: a start that never reports progress has to run out.
     stall.arm();
     const work = Promise.resolve().then(function () { return steps(control); });
@@ -292,6 +330,11 @@
     work.catch(function () {});
     try {
       return await Promise.race([work, stall.promise]);
+    } catch (error) {
+      abandoners.forEach(function (fn) {
+        try { fn(); } catch (_) { /* an abandoner that throws cannot mask the failure */ }
+      });
+      throw error;
     } finally {
       stall.stop();
     }
@@ -306,9 +349,22 @@
   async function recognise(file, options) {
     const injected = (options && options.steps) || {};
     return runWithStall(async function (control) {
+      // Registered before the first await: an abandonment during the asset check or the
+      // cold load has to be known to the steps that come after it, or the read goes on
+      // and builds a worker for a caller that has already gone.
+      let abandoned = false;
+      let created = null;
+      control.onAbandon(function () {
+        abandoned = true;
+        if (created && typeof created.terminate === 'function') created.terminate();
+      });
       await (injected.assertAssets || assertAssets)(control);
       const Tesseract = await (injected.loadTesseract || loadTesseract)(control);
       const image = await (injected.prepareImage || prepareImage)(file, control);
+      // Creation is the phase with no messages: the ceiling above owns it, and the stall
+      // watch is held rather than armed so a download that is working cannot be mistaken
+      // for a wedged one. It starts again the moment there is a worker to listen to.
+      control.hold();
       const worker = await (injected.openWorker || openWorker)(function () {
         return Tesseract.createWorker(ASSETS.language, 1, {
           workerPath: absolute(ASSETS.worker),
@@ -323,12 +379,17 @@
             control.arm();
           },
         });
-      }, STALL_TIMEOUT_MS, control);
+      }, function () { return abandoned; }, injected.creationCeilingMs);
+      if (!worker) throw new Error('abandoned');
+      created = worker;
+      control.arm();
       try {
         const result = await worker.recognize(image);
         return toResult((result && result.data) || {});
       } finally {
-        await worker.terminate();
+        // An abandoned read does not terminate its own worker: the abandonment already
+        // did, and a second terminate on a dead worker is a throw at best.
+        if (!abandoned) await worker.terminate();
       }
     }, options);
   }
@@ -341,6 +402,7 @@
     MAX_TEXT_LENGTH: MAX_TEXT_LENGTH,
     DECODE_TIMEOUT_MS: DECODE_TIMEOUT_MS,
     STALL_TIMEOUT_MS: STALL_TIMEOUT_MS,
+    CREATION_CEILING_MS: CREATION_CEILING_MS,
     stallWatch: stallWatch,
     runWithStall: runWithStall,
     copy: copy,
