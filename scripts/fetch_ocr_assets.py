@@ -72,7 +72,7 @@ def fetch(asset, dest):
     digest = hashlib.sha256()
     written = 0
     try:
-        with urllib.request.urlopen(asset["url"]) as response, open(partial, "wb") as out:
+        with urllib.request.urlopen(asset["url"], timeout=60) as response, open(partial, "wb") as out:
             for block in iter(lambda: response.read(CHUNK), b""):
                 written += len(block)
                 digest.update(block)

@@ -117,6 +117,7 @@
     "photoConfirm": "Vérifier ce texte",
     "photoCancel": "Abandonner le texte de la photo",
     "photoEmptyConfirm": "Le champ est vide : rétablissez le texte, puis vérifiez-le.",
+    "photoFailureHelp": "Modifiez le texte, ou appuyez sur Vérifier, pour voir le verdict du texte présent.",
     "ocrFrom": "Reconnaissance de texte par",
     "help": "Contribuer au projet libre (accessible aux débutants)",
     "missing": "Votre langue manque ?",
@@ -166,6 +167,7 @@
     "photoWarn": "قارن هذا النص بالملصق: قد يُخفي الخطأ في قراءة كلمة أحدَ المكوّنات.",
     "photoConfirm": "تحقّق من هذا النص",
     "photoCancel": "تجاهل نص الصورة",
+    "photoFailureHelp": "عدّل النص، أو اضغط تحقّق، لترى الحكم على النص الموجود.",
     "photoEmptyConfirm": "الحقل فارغ: استعِد النص ثم تحقّق منه.",
     "ocrFrom": "التعرّف على النص بواسطة",
     "help": "ساهم في تحسين المشروع (مفتوح المصدر ويرحّب بالمبتدئين)",
@@ -999,7 +1001,12 @@
     abandonRequest();
     nameDirty = false;
     $('tc-expect').value = '';
-    $('ean').value = '';
+    // A barcode answer keeps its code in the field, as main does. Pressing Check again then
+    // repeats the lookup and comes back with the same product, where an emptied field sent
+    // the next Check down the text path and dropped the labels and tags that made the
+    // verdict what it was. Every other adoption is a new text, and the code no longer
+    // describes it.
+    if (kind !== 'barcode') $('ean').value = '';
     adoptState(OpenHalalDraft.adopt(draft, text, kind, extra));
     resetEditor();
     clearCopyFeedback();
@@ -1110,10 +1117,14 @@
       const words = photoWords();
       const said = (words && words[missing ? 'missing' : 'failed'])
         || (missing ? 'The photo reader is missing its files.' : 'Text recognition failed.');
+      // The module's own words stay in the module's language; the help after them is the
+      // page's, and it has to be in the reader's language too.
+      const help = uiText('photoFailureHelp',
+        'Edit the text, or press Check, to see the verdict for the text that is there.');
       setNotice({
         source: 'ui',
         key: 'photoFailureHelp',
-        fallback: said + ' Edit the text, or press Check, to see the verdict for the text that is there.',
+        fallback: said + ' ' + help,
         kind: 'err',
       });
       return;
@@ -1229,6 +1240,14 @@
       }
       const p = d.product;
       finishRequest(request);
+      // status: 1 promises a product. Without one there is nothing to check and nothing to
+      // say, so the panel would sit empty with no reason given; the reader gets the reason.
+      if (!p) {
+        setNotice({ source: 'scan', key: 'noProduct',
+          fallback: 'Open Food Facts answered without a product for this code. Check the ingredients instead.',
+          kind: 'err' });
+        return;
+      }
       adoptText(p.ingredients_text || '', 'barcode', {
         product: {
           name: p.product_name || code,
@@ -1451,8 +1470,23 @@
     }
   }
 
+  // Going Back to an address this page wrote is not a new link. The draft already holds that
+  // text, and if it came from a barcode it holds the product behind it: adopting the same
+  // words again would turn a Haram verdict into a text verdict on those words. A Back to a
+  // different link still adopts, because then the text really is another text.
+  let backNavigation = false;
+  window.addEventListener('popstate', () => { backNavigation = true; });
+
   window.addEventListener('hashchange', () => {
     const shared = parseHash();
+    if (backNavigation) {
+      backNavigation = false;
+      if (draft.product && shared && shared.text === draft.text) {
+        // The address moved and the page did not: this is the page the reader came back to.
+        render();
+        return;
+      }
+    }
     if (!shared) {
       // A bare URL is a page that holds no text, so a lookup started on the page the
       // reader left cannot land here. A section link is the same page, with the same text

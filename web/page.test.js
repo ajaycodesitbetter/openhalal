@@ -2614,3 +2614,68 @@ test('editing a confirmed photo link takes the line away', async () => {
   assert.ok(p.state().verdict, 'the edited text is checked');
   assert.ok(!/text alone/i.test(p.$('out').innerHTML), 'and the line went with the keystroke');
 });
+
+// The maintainer's blocking case: a second Check must not drop what the barcode brought. The
+// code stays in the field after a success, as main does, so Check repeats the lookup.
+test('a second Check keeps the product the barcode brought', async () => {
+  const fetchImpl = (url) => (String(url).includes('rules.json')
+    ? Promise.resolve({ json: async () => RULES })
+    : Promise.resolve({ json: async () => ({ status: 1, product: {
+      product_name: 'Gummies', ingredients_text: 'sugar, salt',
+      labels_tags: [], additives_tags: [], ingredients_tags: ['en:pork-gelatin'] } }) }));
+  const p = await open({ fetch: fetchImpl });
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  await tick();
+  assert.ok(/Gummies/.test(p.$('out').innerHTML), 'the product name is on screen');
+  assert.ok(/verdict haram/.test(p.$('out').innerHTML), 'and the verdict is haram');
+  assert.equal(p.$('ean').value, '3017620422003', 'the code stays in the field, as main keeps it');
+
+  p.click('go');
+  await tick();
+  await tick();
+  assert.ok(/verdict haram/.test(p.$('out').innerHTML), 'the second Check is still haram');
+  assert.ok(/Gummies/.test(p.$('out').innerHTML), 'and the product name is still there');
+});
+
+// Going Back to the address this page wrote is not a followed link: the draft holds the
+// product, and adopting the same words again would turn the verdict into a text one.
+test('Back on the same page keeps the product', async () => {
+  const fetchImpl = (url) => (String(url).includes('rules.json')
+    ? Promise.resolve({ json: async () => RULES })
+    : Promise.resolve({ json: async () => ({ status: 1, product: {
+      product_name: 'Gummies', ingredients_text: 'sugar, salt',
+      labels_tags: [], additives_tags: [], ingredients_tags: ['en:pork-gelatin'] } }) }));
+  const p = await open({ fetch: fetchImpl });
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  await tick();
+  assert.ok(/verdict haram/.test(p.$('out').innerHTML), 'the barcode answer is haram');
+
+  p.win.location.hash = '#text=' + encodeURIComponent('sugar, salt');
+  fire(p.win, 'popstate');
+  fire(p.win, 'hashchange');
+  await tick();
+  await tick();
+  assert.ok(/verdict haram/.test(p.$('out').innerHTML), 'Back keeps the barcode verdict');
+  assert.ok(/Gummies/.test(p.$('out').innerHTML), 'and the product name with it');
+});
+
+// status: 1 with no product leaves nothing to check. The panel says why rather than staying
+// empty.
+test('a lookup that answers without a product says so', async () => {
+  const p = await open({
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : Promise.resolve({ json: async () => ({ status: 1 }) })),
+  });
+  p.type('water, sugar');
+  await tick();
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  await tick();
+  assert.ok(/without a product/i.test(p.$('photo-status').textContent || ''), 'the reader is told why');
+});
