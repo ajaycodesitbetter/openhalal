@@ -285,6 +285,8 @@ async function open(options) {
   if (settings.storage) win.sessionStorage = settings.storage;
   if (settings.noBeforeInput) delete win.onbeforeinput;
   page.start(doc, {
+    scriptTimeoutMs: settings.scriptTimeoutMs,
+    rulesDeadlineMs: settings.rulesDeadlineMs,
     window: win,
     // The draft the page is using, with one addition: the kind it last moved to, so the
     // checker wrapper can tell a check on confirmed text from a check on a review. Every
@@ -1120,7 +1122,8 @@ test('a failed recognition is not overwritten by a late progress line', async ()
   await tick();
 
   const status = p.$('photo-status').textContent;
-  assert.equal(status, 'Text recognition failed.', 'the failure stands, and a late progress line cannot replace it');
+  assert.ok(/^Text recognition failed\./.test(status), 'the failure stands, and a late progress line cannot replace it');
+  assert.ok(/press Check/i.test(status), 'and it says what the reader can do next');
   assert.equal(p.state().review, false, 'and no review opened behind it');
 });
 
@@ -1920,4 +1923,307 @@ test('a wired example link supplying the discarded photo text is not trusted eit
 
   assert.equal(p.state().review, true, 'an example supplying the held text goes back into review');
   assert.equal(p.state().verdict, null, 'and is not checked');
+});
+
+// Check with an empty barcode is not a no-op: the parent page falls back to checking the
+// text, and it is the only way a reader gets the panel back after a lookup that failed.
+test('Check with an empty barcode shows the text verdict again', async () => {
+  const p = await open({
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : new Promise(() => {})),
+  });
+
+  p.type('water, sugar, salt');
+  await tick();
+  assert.ok(p.state().verdict, 'the typed text is checked');
+
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  assert.equal(p.state().verdict, null, 'the panel is hidden while the lookup runs');
+
+  p.$('ean').value = '';
+  p.click('go');
+  await tick();
+  assert.ok(p.state().verdict, 'Check with nothing in the barcode field checks the text');
+  assert.notEqual(p.$('out').innerHTML, '', 'and the verdict is on screen');
+});
+
+// A photo chosen while a lookup is still out must record the visibility from before that
+// lookup, or declining it restores a hidden panel over a verdict the reader could see.
+test('a photo chosen while a lookup is in flight records the visibility from before it', async () => {
+  const p = await open({
+    photoText: 'sugar, salt',
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : new Promise(() => {})),
+  });
+
+  p.type('water, sugar, salt');
+  await tick();
+  assert.ok(p.state().verdict, 'the typed text has a verdict on screen');
+
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  assert.equal(p.state().verdict, null, 'hidden while the lookup runs');
+
+  p.win.confirm = () => false;
+  await p.photo();
+  await tick();
+  await tick();
+  assert.equal(p.state().text, 'water, sugar, salt', 'the reader kept their text');
+  assert.ok(p.state().verdict, 'and declining brings back the verdict that was on screen before the lookup');
+});
+
+// The page loads ocr.js itself, and a script that neither loads nor errors used to strand
+// every later photo behind it. It has its own deadline, and its failure is visible.
+test('a photo whose module never loads fails visibly, and the queue moves on', async () => {
+  const p = await open({
+    ocr: null,
+    scriptTimeoutMs: 30,
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : Promise.resolve({ json: async () => ({ status: 0 }) })),
+  });
+  // A script element that never fires load and never fires error.
+  p.doc.head.appendChild = (child) => child;
+
+  await p.photo();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.ok(/could not be loaded/i.test(p.$('photo-status').textContent || ''),
+    'the reader is told the reader could not be loaded');
+  assert.equal(p.$('photo-status').hidden, false, 'and the line is on screen');
+
+  await p.photo();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.ok(/could not be loaded/i.test(p.$('photo-status').textContent || ''),
+    'the queue was not stranded: the second photo ran and failed the same way');
+});
+
+// A page that cannot load its rules cannot check anything, and it says so instead of
+// showing an empty panel that looks like a verdict of nothing.
+test('a page whose rules cannot be loaded says so', async () => {
+  const p = await open({ fetch: () => Promise.reject(new Error('offline')) });
+  await tick();
+  assert.equal(p.$('photo-status').hidden, false, 'the notice is visible');
+  assert.ok(/rules could not be loaded/i.test(p.$('photo-status').textContent || ''),
+    'and it says the rules are what failed');
+});
+
+// A failed lookup keeps the panel hidden, as the review asked, so Check has to be the way
+// back - and it only is if the code that failed is out of the field. Leaving it there makes
+// Check repeat the same failure.
+test('a failed lookup clears the barcode field', async () => {
+  const p = await open({
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : Promise.resolve({ json: async () => ({ status: 0 }) })),
+  });
+
+  p.type('water, sugar, salt');
+  await tick();
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  await tick();
+  assert.equal(p.$('ean').value, '', 'the code that failed is gone from the field');
+});
+
+test('after a failed lookup, Check shows the text verdict without touching the field', async () => {
+  let lookups = 0;
+  const p = await open({
+    fetch: (url) => {
+      if (String(url).includes('rules.json')) return Promise.resolve({ json: async () => RULES });
+      lookups += 1;
+      return Promise.resolve({ json: async () => ({ status: 0 }) });
+    },
+  });
+
+  p.type('water, sugar, salt');
+  await tick();
+  assert.ok(p.state().verdict, 'the typed text is checked');
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  await tick();
+  assert.equal(p.state().verdict, null, 'the failed lookup hid it');
+
+  p.click('go');
+  await tick();
+  assert.equal(lookups, 1, 'Check did not run the same lookup again');
+  assert.ok(p.state().verdict, 'and it showed the verdict for the text instead');
+});
+
+// The way back has to be real: a lookup that failed, then Check with the field it cleared,
+// and the reader gets the text verdict with no leftover line about the product.
+test('Check after a failed lookup shows the text verdict and clears the failure line', async () => {
+  const p = await open({
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : Promise.resolve({ json: async () => ({ status: 0 }) })),
+  });
+
+  p.type('water, sugar, salt');
+  await tick();
+  assert.ok(p.state().verdict, 'the typed text is checked');
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  await tick();
+  assert.equal(p.state().verdict, null, 'the failed lookup hid the verdict');
+  assert.ok(/not found/i.test(p.$('photo-status').textContent || ''), 'and the failure line is up');
+
+  assert.ok(/press Check/i.test(p.$('photo-status').textContent || ''),
+    'and the line says what an empty-field Check does');
+
+  p.click('go');
+  await tick();
+  assert.ok(p.state().verdict, 'Check with the cleared field shows the text verdict');
+  assert.equal(p.$('photo-status').textContent, '', 'and the failure line went with the lookup');
+});
+
+// Abandoning the request is the part that matters: a barcode answer that lands after the
+// reader asked for the text verdict must not replace the text under them.
+test('a barcode answer that lands after Check took the panel cannot overwrite it', async () => {
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  const p = await open({
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : pending),
+  });
+
+  p.type('water, sugar, salt');
+  await tick();
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  assert.equal(p.state().verdict, null, 'hidden while the lookup runs');
+
+  p.$('ean').value = '';
+  p.click('go');
+  await tick();
+  assert.ok(p.state().verdict, 'the text verdict is on screen');
+
+  release({ json: async () => ({ status: 1, product: {
+    product_name: 'Gummies', ingredients_text: 'sugar, gelatin',
+    labels_tags: [], additives_tags: [], ingredients_tags: [] } }) });
+  await tick();
+  await tick();
+  assert.equal(p.state().text, 'water, sugar, salt', 'the late answer did not replace the text');
+  assert.ok(p.state().verdict, 'and the verdict on screen is still the text one');
+});
+
+// A photo under review is not confirmed by Check with an empty barcode: the reader has not
+// read it yet, and nothing is checked.
+test('Check with an empty barcode does not confirm a photo under review', async () => {
+  const p = await open({ photoText: 'sugar, salt' });
+  await p.photo();
+  await tick();
+  await tick();
+  assert.equal(p.state().review, true, 'the photo text is under review');
+  const before = p.state().calls;
+
+  p.$('ean').value = '';
+  p.click('go');
+  await tick();
+  assert.equal(p.state().review, true, 'the review is still open');
+  assert.equal(p.state().calls, before, 'and nothing was checked');
+});
+
+// The cut-list marker belongs to the reading, so it travels the way photo=1 does: a link
+// that restores the text restores what was known about it.
+test('the cut-list line comes back on a shared link', async () => {
+  const ocr = makeOcr('sucre, gelatine de porc');
+  ocr.recognise = async () => ({ text: 'sucre, gelatine de porc', confidence: 90, truncated: true });
+  const fetchImpl = (url) => (String(url).includes('rules.json')
+    ? Promise.resolve({ json: async () => RULES })
+    : Promise.resolve({ json: async () => ({ status: 1, product: {
+      product_name: 'Gummies', ingredients_text: 'sucre, gelatine de porc',
+      labels_tags: [], additives_tags: [], ingredients_tags: [] } }) }));
+
+  const p = await open({ ocr, fetch: fetchImpl });
+  await p.photo();
+  p.click('photo-check');
+  await tick();
+  await tick();
+  const hash = p.win.location.hash;
+  assert.ok(/cut=1/.test(hash), 'the link carries the marker: ' + hash);
+
+  const q = await open({ hash, fetch: fetchImpl });
+  await tick();
+  const shown = (q.$('out').innerHTML || '') + (q.$('photo-warning').textContent || '');
+  assert.ok(/check the end of the list/i.test(shown), 'and the line is on the page the link opens');
+});
+
+// A page that cannot load its rules cannot check anything, so nothing a scan says may cover
+// that line.
+test('a scan status cannot cover the rules notice', async () => {
+  const p = await open({ fetch: () => Promise.reject(new Error('offline')) });
+  await tick();
+  assert.ok(/rules could not be loaded/i.test(p.$('photo-status').textContent || ''), 'the notice is up');
+
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  await tick();
+  assert.ok(/rules could not be loaded/i.test(p.$('photo-status').textContent || ''),
+    'and the scan status does not replace it');
+});
+
+// A request that never settles is the same failure as one that fails, once it has a deadline.
+test('a rules fetch that never settles ends in the notice', async () => {
+  const p = await open({ fetch: () => new Promise(() => {}), rulesDeadlineMs: 30 });
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.ok(/rules could not be loaded/i.test(p.$('photo-status').textContent || ''),
+    'the silence became the visible failure');
+});
+
+// A verdict for the text does not vouch for a code that was submitted and never answered,
+// so a decline takes it with it.
+test('declining a photo clears a barcode that was submitted and never answered', async () => {
+  const p = await open({
+    photoText: 'sugar, salt',
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : new Promise(() => {})),
+  });
+  p.type('water, sugar, salt');
+  await tick();
+  assert.ok(p.state().verdict, 'the typed text is checked');
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+
+  p.win.confirm = () => false;
+  await p.photo();
+  await tick();
+  await tick();
+  assert.equal(p.$('ean').value, '', 'the submitted code went with the decline');
+  assert.ok(p.state().verdict, 'and the verdict for the text is on screen');
+});
+
+// The guard: a code the reader typed while an older lookup was still out is theirs, and a
+// failure that belongs to the older one must not erase it.
+test('a failure clears only the code that was submitted, not one typed since', async () => {
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  const p = await open({
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : pending),
+  });
+  p.type('water, sugar, salt');
+  await tick();
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+
+  p.$('ean').value = '5000159484695';
+  release({ json: async () => ({ status: 0 }) });
+  await tick();
+  await tick();
+  assert.equal(p.$('ean').value, '5000159484695', 'the code typed since the lookup is still there');
 });

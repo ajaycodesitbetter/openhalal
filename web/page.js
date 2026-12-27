@@ -140,8 +140,9 @@
     "license": "(ODbL).",
     "notice": "Cet outil aide à examiner les ingrédients ; il ne rend pas d’avis religieux. En cas de doute, contactez le fabricant ou un organisme de certification.",
     "lookingUp": "Recherche du code-barres…",
-    "notFound": "Produit introuvable dans Open Food Facts.",
-    "unavailable": "Impossible de joindre Open Food Facts."
+    "notFound": "Produit introuvable dans Open Food Facts. Le champ est vide : appuyez sur Vérifier pour vérifier les ingrédients.",
+    "unavailable": "Impossible de joindre Open Food Facts. Le champ est vide : appuyez sur Vérifier pour vérifier les ingrédients.",
+    "rulesFailed": "Les règles n’ont pas pu être chargées : rien ne peut être vérifié. Rechargez la page pour réessayer."
   },
   "ar": {
     "title": "OpenHalal: التحقق من قائمة المكوّنات",
@@ -187,8 +188,9 @@
     "license": "(ODbL).",
     "notice": "هذه الأداة تساعدك على مراجعة المكوّنات ولا تقدّم فتوى. عند الشك، اسأل الشركة المصنّعة أو جهة الاعتماد.",
     "lookingUp": "جارٍ البحث عن الرمز الشريطي…",
-    "notFound": "لم يُعثر على المنتج في Open Food Facts.",
-    "unavailable": "تعذّر الاتصال بخدمة Open Food Facts."
+    "notFound": "لم يُعثر على المنتج في Open Food Facts. الحقل فارغ: اضغط على تحقّق للتحقّق من المكوّنات.",
+    "unavailable": "تعذّر الاتصال بخدمة Open Food Facts. الحقل فارغ: اضغط على تحقّق للتحقّق من المكوّنات.",
+    "rulesFailed": "تعذّر تحميل القواعد، فلا يمكن التحقّق من أي شيء. أعد تحميل الصفحة للمحاولة مرة أخرى."
   }
 };
   const LOCAL_TEST_CASE_TEXT = {
@@ -387,6 +389,7 @@
     if (!raw) return null;
     let text = null;
     let photo = false;
+    let truncated = false;
     let broken = false;
     for (const part of raw.split('&')) {
       const eq = part.indexOf('=');
@@ -403,9 +406,11 @@
         }
       } else if (key === 'photo') {
         photo = value === '1';
+      } else if (key === 'cut') {
+        truncated = value === '1';
       }
     }
-    return { text, photo, broken };
+    return { text, photo, truncated, broken };
   }
 
   function setStatus(message, kind) {
@@ -652,7 +657,11 @@
     // the panel was showing before this request is kept on it, so a request that is
     // thrown away can put back exactly the visibility the reader had rather than
     // forcing a verdict on screen that an earlier failure had hidden.
-    const wasHidResult = requestHidResult;
+    // What was on screen before the *first* request, not what is there mid-flight: a second
+    // photo that starts while the first is still out must record the visibility the reader
+    // had before either of them, or declining it restores a hidden panel over a verdict
+    // that was on screen.
+    const wasHidResult = activeRequest ? activeRequest.wasHidResult : requestHidResult;
     requestHidResult = true;
     render();
     requestSeq += 1;
@@ -726,9 +735,19 @@
   // not about the words: an edit keeps the line, and text from anywhere else never
   // inherits it. Cleared when the draft stops being a photo's.
 
+  // Set when the rules could not be loaded. It outlives any single request, because it is
+  // not about a request: the page cannot check anything at all.
+  let rulesFailed = false;
+
   function renderNotice() {
     const el = $('photo-status');
     let message = '';
+    if (rulesFailed) {
+      el.textContent = uiText('rulesFailed', 'The rules could not be loaded, so nothing can be checked. Reload the page to try again.');
+      el.hidden = false;
+      el.className = 'photo-status err';
+      return;
+    }
     if (notice) {
       if (notice.source === 'ocr') {
         const words = photoWords();
@@ -809,7 +828,8 @@
     try {
       const fragment = OpenHalalDraft.shareFragment(draft);
       if (fragment) {
-        const want = `#text=${encodeURIComponent(encodable(fragment.text))}${fragment.photo ? '&photo=1' : ''}`;
+        const want = `#text=${encodeURIComponent(encodable(fragment.text))}`
+          + `${fragment.photo ? '&photo=1' : ''}${fragment.truncated ? '&cut=1' : ''}`;
         if (location.hash !== want) history.replaceState(null, '', base + want);
         return;
       }
@@ -977,6 +997,35 @@
     resetEditor();
   }
 
+  // Loading the module is the page's own step, before the module can bound anything of its
+  // own: a script that neither loads nor errors would strand every later photo, because the
+  // queue chains behind this promise. It carries its own deadline, and a failure ends the
+  // photo it was for rather than the queue.
+  const SCRIPT_TIMEOUT_MS = 20000;
+
+  function loadOcrScript() {
+    const ms = options && Number.isFinite(options.scriptTimeoutMs) ? options.scriptTimeoutMs : SCRIPT_TIMEOUT_MS;
+    return new Promise((resolve, reject) => {
+      const element = document.createElement('script');
+      element.src = 'ocr.js';
+      const timer = setTimeout(() => {
+        element.onload = null;
+        element.onerror = null;
+        // Neutralised and removed, so a retry appends one script rather than a second one
+        // behind the one that never loaded.
+        if (element.parentNode && element.parentNode.removeChild) element.parentNode.removeChild(element);
+        reject(new Error('ocr.js'));
+      }, ms);
+      element.onload = () => { clearTimeout(timer); resolve(); };
+      element.onerror = () => { clearTimeout(timer); reject(new Error('ocr.js')); };
+      document.head.appendChild(element);
+    });
+  }
+
+  // One load, shared: two photos chosen together must not append two scripts, and a failed
+  // load must be retryable rather than cached as a rejection for the life of the page.
+  let ocrLoad = null;
+
   async function loadOcr() {
     if (ocr) return ocr;
     // The module can be handed in, which is how the tests drive a photo without a
@@ -985,16 +1034,16 @@
       ocr = options.ocr;
       return ocr;
     }
-    await new Promise((resolve, reject) => {
-      const element = document.createElement('script');
-      element.src = 'ocr.js';
-      element.onload = resolve;
-      element.onerror = () => reject(new Error('ocr.js'));
-      document.head.appendChild(element);
-    });
-    ocr = window.OpenHalalOCR;
-    if (!ocr) throw new Error('ocr.js');
-    return ocr;
+    if (!ocrLoad) {
+      ocrLoad = loadOcrScript()
+        .then(() => {
+          ocr = window.OpenHalalOCR;
+          if (!ocr) throw new Error('ocr.js');
+          return ocr;
+        })
+        .catch((error) => { ocrLoad = null; throw error; });
+    }
+    return ocrLoad;
   }
 
   // One recognition at a time: a second photo waits its turn instead of being
@@ -1003,6 +1052,9 @@
   let photosInFlight = 0;
 
   async function readPhoto(request, file) {
+    // Before the load as well as after it: a photo the reader has already superseded has no
+    // business fetching a module.
+    if (!requestCurrent(request)) return;
     try {
       await loadOcr();
     } catch (_) {
@@ -1024,7 +1076,18 @@
       // failure.
       finishRequest(request);
       const missing = error && error.message === 'assets-missing';
-      setNotice({ source: 'ocr', key: missing ? 'missing' : 'failed', kind: 'err' });
+      // A failed lookup leaves the barcode field to clear; a failed photo leaves nothing to
+      // clear, so the line says what the reader can do instead of only what went wrong. The
+      // module's own words come first, so it is still the module's language.
+      const words = photoWords();
+      const said = (words && words[missing ? 'missing' : 'failed'])
+        || (missing ? 'The photo reader is missing its files.' : 'Text recognition failed.');
+      setNotice({
+        source: 'ui',
+        key: 'photoFailureHelp',
+        fallback: said + ' Edit the text, or press Check, to see the verdict for the text that is there.',
+        kind: 'err',
+      });
       return;
     }
     if (!requestCurrent(request)) return;
@@ -1041,6 +1104,9 @@
       // returns, and a panel an earlier failed lookup had already hidden stays hidden.
       requestHidResult = request.wasHidResult;
       finishRequest(request);
+      // The verdict coming back is the text's. A code sitting in the barcode field was never
+      // checked and does not belong beside it, so it goes with the decline.
+      if (draft.kind !== 'barcode') clearSubmittedCode();
       render();
       return;
     }
@@ -1064,11 +1130,40 @@
     return run;
   }
 
+  // The code that was actually looked up, so a failure only clears the field if the reader
+  // has not typed a new one while the old lookup was out.
+  let lastSubmittedCode = null;
+
+  function clearSubmittedCode() {
+    if (lastSubmittedCode && $('ean').value.replace(/\D/g, '') === lastSubmittedCode) $('ean').value = '';
+  }
+
   async function runBarcode() {
     reconcileEditor();
     const code = $('ean').value.replace(/\D/g, '');
-    if (!code) return;
+    // An empty barcode is not a no-op: Check asks for a verdict on what is in the box, and
+    // the parent page falls back to checking the text. It is also the only way back for a
+    // reader whose panel a failed lookup left hidden.
+    if (!code) {
+      // Check takes the panel back for itself: a scan still running is abandoned and the
+      // line a failed lookup left goes with it, so a late result cannot land on top of the
+      // verdict this draws.
+      abandonRequest();
+      notice = null;
+      requestHidResult = false;
+      renderNotice();
+      // A text verdict is a verdict on the text. A barcode's product labels and tags belong
+      // to the lookup that brought them, and main's fromText checked the text alone, so the
+      // draft stops being a barcode's here rather than carrying metadata into a verdict the
+      // reader did not ask for.
+      if (draft.kind === 'barcode') {
+        adoptState(OpenHalalDraft.commit(draft, { text: draft.text, kind: 'typed', photo: false }));
+      }
+      render();
+      return;
+    }
     const request = startRequest('barcode');
+    lastSubmittedCode = code;
     setNotice({ source: 'ui', key: 'lookingUp', fallback: 'Looking up the barcode…' });
     try {
       const url = `https://world.openfoodfacts.org/api/v2/product/${code}.json?fields=product_name,ingredients_text,labels_tags,additives_tags,ingredients_tags`;
@@ -1076,7 +1171,16 @@
       if (!requestCurrent(request)) return;
       if (d.status !== 1) {
         finishRequest(request);
-        setNotice({ source: 'ui', key: 'notFound', fallback: 'Product not found on Open Food Facts.', kind: 'err' });
+        // Kept hidden on failure, as the review asked: a verdict sitting under "Product not
+        // found" reads as a verdict for the thing that was not found. Check is the way back
+        // - an empty barcode falls back to the text - so the code that just failed is
+        // cleared out of the field. Leaving it there makes Check repeat the same failed
+        // lookup, which is a way back the reader has to discover by clearing the field
+        // themselves.
+        clearSubmittedCode();
+        // What the reader can do next, in the same breath as what went wrong: the field is
+        // clear now, so Check checks the ingredients.
+        setNotice({ source: 'ui', key: 'notFound', fallback: 'Product not found on Open Food Facts. The field is clear: press Check to check the ingredients instead.', kind: 'err' });
         return;
       }
       const p = d.product;
@@ -1092,7 +1196,10 @@
     } catch (_) {
       if (!requestCurrent(request)) return;
       finishRequest(request);
-      setNotice({ source: 'ui', key: 'unavailable', fallback: 'Open Food Facts could not be reached.', kind: 'err' });
+      // Same as a lookup that found nothing: it stays hidden, the code that failed is
+      // cleared, and Check falls through to the text.
+      clearSubmittedCode();
+      setNotice({ source: 'ui', key: 'unavailable', fallback: 'Open Food Facts could not be reached. The field is clear: press Check to check the ingredients instead.', kind: 'err' });
     }
   }
 
@@ -1293,7 +1400,14 @@
       // A bare URL is a page that holds no text, so a lookup started on the page the
       // reader left cannot land here. A section link is the same page, with the same text
       // and the same request still the reader's, so nothing is settled for it.
-      if (!location.hash || location.hash === '#') settleStrandedRequest(location.hash);
+      if (!location.hash || location.hash === '#') { settleStrandedRequest(location.hash); return; }
+      // A section link keeps the page and the request that is still the reader's, but a line
+      // left by a lookup that has already finished belongs to the page they left, and it is
+      // not about the anchor they asked for.
+      if (!activeRequest && notice) {
+        notice = null;
+        renderNotice();
+      }
       return;
     }
     if (shared.broken) {
@@ -1355,7 +1469,7 @@
     if (shared && shared.broken) {
       stripHash();
     } else if (shared && shared.text !== null) {
-      adoptText(shared.text, sharedKind(shared), { photo: shared.photo });
+      adoptText(shared.text, sharedKind(shared), { photo: shared.photo, truncated: shared.truncated === true });
     }
   }
   // Whatever the browser restored into the field after all of that is not ours.
@@ -1363,11 +1477,26 @@
     async function loadRules() {
       if (!fetch) return;
       try {
-        const rules = await (await fetch('rules.json')).json();
+        const ms = options && Number.isFinite(options.rulesDeadlineMs) ? options.rulesDeadlineMs : SCRIPT_TIMEOUT_MS;
+        // A request that never settles is the same failure as one that fails: without a
+        // deadline the page would sit there checking nothing and saying nothing.
+        const settled = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('rules')), ms);
+          Promise.resolve()
+            .then(() => fetch('rules.json'))
+            .then((response) => response.json())
+            .then((rules) => { clearTimeout(timer); resolve(rules); },
+              (error) => { clearTimeout(timer); reject(error); });
+        });
+        const rules = settled;
         oh = win.OpenHalal.createChecker(rules);
         render();
       } catch (_) {
+        // The parent page threw here and left a dead page behind it. This one says so:
+        // nothing can be checked, and the reader is told rather than shown an empty panel.
         oh = null;
+        rulesFailed = true;
+        renderNotice();
       }
     }
 

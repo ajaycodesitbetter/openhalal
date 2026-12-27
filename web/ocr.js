@@ -160,12 +160,20 @@
     return globalThis.Tesseract;
   }
 
-  function loadImageElement(file) {
+  function loadImageElement(file, ms) {
     return new Promise(function (resolve, reject) {
       const url = URL.createObjectURL(file);
       const image = new Image();
-      image.onload = function () { URL.revokeObjectURL(url); resolve(image); };
-      image.onerror = function () { URL.revokeObjectURL(url); reject(new Error('image')); };
+      // A load that never finishes never fires either callback, so the deadline revokes the
+      // URL itself: an object URL holds the file alive until it is revoked.
+      const timer = setTimeout(function () {
+        image.onload = null;
+        image.onerror = null;
+        URL.revokeObjectURL(url);
+        reject(new Error('image'));
+      }, ms || DECODE_TIMEOUT_MS);
+      image.onload = function () { clearTimeout(timer); URL.revokeObjectURL(url); resolve(image); };
+      image.onerror = function () { clearTimeout(timer); URL.revokeObjectURL(url); reject(new Error('image')); };
       image.src = url;
     });
   }
@@ -173,15 +181,30 @@
   // Phones store the rotation in EXIF, so the pixels can arrive sideways.
   // createImageBitmap applies it where the browser supports the option, and an
   // <img> element does in the browsers that do not.
-  async function prepareImage(file) {
+  async function prepareImage(file, options) {
     if (file && typeof file.size === 'number' && file.size > MAX_FILE_BYTES) {
       throw new Error('image-too-large');
     }
+    const decodeMs = options && Number.isFinite(options.decodeTimeoutMs) ? options.decodeTimeoutMs : DECODE_TIMEOUT_MS;
     let source;
+    // The decode is raced against a deadline, and the loser does not disappear: a bitmap
+    // that arrives after the fallback took over still holds the whole photo in memory. It
+    // is closed when it arrives, rather than dropped on the floor.
+    let decoding = null;
     try {
-      source = await withTimeout(createImageBitmap(file, { imageOrientation: 'from-image' }), DECODE_TIMEOUT_MS);
+      // Inside the try, so a browser without createImageBitmap at all - a synchronous
+      // ReferenceError, not a rejected promise - still reaches the img fallback below.
+      decoding = createImageBitmap(file, { imageOrientation: 'from-image' });
+      source = await withTimeout(decoding, decodeMs);
     } catch (_) {
-      source = await withTimeout(loadImageElement(file), DECODE_TIMEOUT_MS);
+      // A promise that lost the race still delivers its bitmap, and that bitmap holds the
+      // whole photo: it is closed when it arrives rather than left for the collector.
+      if (decoding) {
+        decoding.then(function (late) {
+          if (late && typeof late.close === 'function') late.close();
+        }, function () {});
+      }
+      source = await withTimeout(loadImageElement(file, decodeMs), decodeMs);
     }
     try {
       const size = targetSize(source.width, source.height, MAX_SIDE);

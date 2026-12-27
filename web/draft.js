@@ -179,7 +179,7 @@
     // edit and through confirmation, and it stops at the same boundary confidence does:
     // a draft that is no longer a photo's has no reading to have been cut short.
     next.truncated = Boolean(next.truncated) && next.photo
-      && (next.kind === 'photoPending' || next.kind === 'photoConfirmed');
+      && (next.kind === 'photoPending' || next.kind === 'photoConfirmed' || next.kind === 'shared');
 
     // The text awaiting confirmation is held, not just flagged, so any path can
     // compare what it is about to check with what is still waiting.
@@ -438,7 +438,10 @@
   // never carries certification.
   function shareFragment(state) {
     if (!mayCheck(state) || !normaliseText(state.text).trim()) return null;
-    return { text: state.text, photo: state.photo };
+    // The cut-list marker travels with the text: a link that restores the reading restores
+    // what was known about it, or the warning would be true on the page that made it and
+    // false everywhere it was shared.
+    return { text: state.text, photo: state.photo, truncated: state.truncated === true };
   }
 
   return {

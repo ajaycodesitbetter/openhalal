@@ -546,3 +546,21 @@ test('a late worker whose terminate rejects produces no unhandled rejection', ()
     process.removeListener('unhandledRejection', onRejection);
   }
 }));
+
+// The decode is raced against a deadline. When it loses, the bitmap still arrives later and
+// holds the whole photo in memory, so it is closed rather than dropped.
+test('a decode that loses the race releases its bitmap', async () => {
+  const closed = [];
+  let release;
+  const late = { width: 20, height: 20, close: () => closed.push('bitmap') };
+  global.createImageBitmap = () => new Promise((resolve) => { release = () => resolve(late); });
+  try {
+    await assert.rejects(() => OCR.prepareImage({ size: 10 }, { decodeTimeoutMs: 20 }));
+    assert.deepEqual(closed, [], 'nothing to release while the bitmap is still on its way');
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(closed, ['bitmap'], 'the bitmap that lost the race is closed when it arrives');
+  } finally {
+    delete global.createImageBitmap;
+  }
+});
