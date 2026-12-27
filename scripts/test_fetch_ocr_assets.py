@@ -62,11 +62,14 @@ class CheckTest(unittest.TestCase):
         self.target = os.path.join(self.dest, "ocr/lang/eng.traineddata")
 
     def test_a_file_url_is_built_with_as_uri_so_windows_paths_work(self):
-        # "file://" + a Windows path gives file://C:\... which is not a URL; as_uri
-        # gives file:///C:/... on every platform.
-        url = Path(os.path.join(self.tmp.name, "a.bin")).as_uri()
-        self.assertTrue(url.startswith("file:///"), url)
-        self.assertNotIn("\\", url)
+        # Through the same fixture helper the other tests use, with a space in the name:
+        # "file://" + a Windows path gives file://C:\... which is not a URL, and a space
+        # would not be escaped either. as_uri() gives a valid absolute file URI everywhere.
+        url = asset_for(os.path.join(self.tmp.name, "a file.bin"), PAYLOAD)["url"]
+        self.assertTrue(url.startswith("file:"), url)
+        self.assertNotIn("\\", url, "a file URI carries no backslashes")
+        self.assertNotIn(" ", url, "a space is escaped in a URI")
+        self.assertIn("%20", url)
 
     def test_a_matching_file_passes(self):
         write(self.target, PAYLOAD)
