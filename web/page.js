@@ -62,12 +62,13 @@
   };
   // A photo's text can be misread, so "nothing found" on it means nothing was found in the
   // words that were read, not in the label. The headline is what people read, so the
-  // headline is where that distinction has to be. Haram and Doubtful are not affected: a
-  // misread word cannot turn a forbidden ingredient into one that is not there.
+  // headline is where that distinction has to be. It is not a guarantee about the verdict:
+  // a misread word can hide a forbidden ingredient, as GELATIN read as LATIN did, and the
+  // headline is what stops that from reading as a clean label.
   const PHOTO_TITLES = {
     en: 'Nothing found in the text we could read',
     fr: 'Rien de trouvé dans le texte que nous avons pu lire',
-    ar: '\u0644\u0645 \u064a\u064f\u0639\u062b\u0631 \u0639\u0644\u0649 \u0634\u064a\u0621 \u0641\u064a \u0627\u0644\u0646\u0635 \u0627\u0644\u0630\u064a \u062a\u0645\u0643\u0651\u0646\u0627 \u0645\u0646 \u0642\u0631\u0627\u0621\u062a\u0647',
+    ar: 'لم يُعثر على شيء في النص الذي تمكّنا من قراءته',
   };
   const SUBS = {
     en: { no_forbidden: 'Not certified: this only means nothing on the list is forbidden or doubtful.', unknown: 'No ingredient list: impossible to check.', halal_certified: 'The product carries a halal certification label.' },
@@ -126,7 +127,8 @@
     "photoConfirm": "Vérifier ce texte",
     "photoCancel": "Abandonner le texte de la photo",
     "photoEmptyConfirm": "Le champ est vide : rétablissez le texte, puis vérifiez-le.",
-    "photoFailureHelp": "Modifiez le texte, ou appuyez sur Vérifier, pour voir le verdict du texte présent.",
+    "photoFailureHelp": "Modifiez le texte, ou appuyez sur Vérifier, pour voir le verdict du texte affiché.",
+    "noProduct": "Open Food Facts a répondu sans produit pour ce code. Vérifiez plutôt les ingrédients.",
     "ocrFrom": "Reconnaissance de texte par",
     "help": "Contribuer au projet libre (accessible aux débutants)",
     "missing": "Votre langue manque ?",
@@ -176,7 +178,8 @@
     "photoWarn": "قارن هذا النص بالملصق: قد يُخفي الخطأ في قراءة كلمة أحدَ المكوّنات.",
     "photoConfirm": "تحقّق من هذا النص",
     "photoCancel": "تجاهل نص الصورة",
-    "photoFailureHelp": "عدّل النص، أو اضغط تحقّق، لترى الحكم على النص الموجود.",
+    "photoFailureHelp": "عدّل النص، أو اضغط على «تحقّق»، لترى الحكم على النص المعروض.",
+    "noProduct": "أجاب Open Food Facts دون منتج لهذا الرمز. تحقّق من المكوّنات بدلًا من ذلك.",
     "photoEmptyConfirm": "الحقل فارغ: استعِد النص ثم تحقّق منه.",
     "ocrFrom": "التعرّف على النص بواسطة",
     "help": "ساهم في تحسين المشروع (مفتوح المصدر ويرحّب بالمبتدئين)",
@@ -783,6 +786,10 @@
         message = (words && words[notice.key]) || OCR_FALLBACK[notice.key] || '';
       } else {
         message = uiText(notice.key, notice.fallback || '');
+        // A notice can carry the module's own words in front of the page's. Without this a
+        // translated help line replaced the reason the recognition gave, so a French reader
+        // lost the failure and an English one kept it.
+        if (notice.prefix) message = notice.prefix + ' ' + message;
       }
     }
     el.textContent = message;
@@ -877,7 +884,10 @@
       if (fragment) {
         const want = `#text=${encodeURIComponent(encodable(fragment.text))}`
           + `${fragment.photo ? '&photo=1' : ''}${fragment.truncated ? '&cut=1' : ''}`;
-        if (location.hash !== want) history.replaceState(null, '', base + want);
+        if (location.hash !== want) {
+          history.replaceState(null, '', base + want);
+          pageWrittenHash = want;
+        }
         return;
       }
     } catch (_) {
@@ -998,7 +1008,11 @@
       clearCopyFeedback();
       return;
     }
+    const wasBarcode = draft.kind === 'barcode';
     adoptState(OpenHalalDraft.edit(draft, value));
+    // The reader has given text of their own, so the code no longer describes what is in the
+    // box: leaving it there let Check replace their edit with the product's text.
+    if (wasBarcode && draft.kind !== 'barcode') $('ean').value = '';
     clearCopyFeedback();
   }
 
@@ -1141,7 +1155,10 @@
       setNotice({
         source: 'ui',
         key: 'photoFailureHelp',
-        fallback: said + ' ' + help,
+        // English has no UI entry of its own: the page's English is the fallback, and the
+        // module's reason goes in front of whichever language answers.
+        fallback: 'Edit the text, or press Check, to see the verdict for the text that is there.',
+        prefix: said,
         kind: 'err',
       });
       return;
@@ -1224,6 +1241,14 @@
       // to the lookup that brought them, and main's fromText checked the text alone, so the
       // draft stops being a barcode's here rather than carrying metadata into a verdict the
       // reader did not ask for.
+      if (draft.kind === 'barcode' && draft.product) {
+        // An empty field is not a reason to throw the product away. The text in the box is
+        // still the product's, so the verdict stands and the page draws it again; a reader
+        // who wants a verdict on text has to give text, and the edit is what ends the
+        // barcode draft. Converting here is how Haram became "nothing found" twice.
+        render();
+        return;
+      }
       if (draft.kind === 'barcode') {
         adoptState(OpenHalalDraft.commit(draft, { text: draft.text, kind: 'typed', photo: false }));
       }
@@ -1261,7 +1286,7 @@
       finishRequest(request);
       // status: 1 promises a product. Without one there is nothing to check and nothing to
       // say, so the panel would sit empty with no reason given; the reader gets the reason.
-      if (!p) {
+      if (!p || !Object.keys(p).length) {
         setNotice({ source: 'scan', key: 'noProduct',
           fallback: 'Open Food Facts answered without a product for this code. Check the ingredients instead.',
           kind: 'err' });
@@ -1494,14 +1519,18 @@
   // words again would turn a Haram verdict into a text verdict on those words. A Back to a
   // different link still adopts, because then the text really is another text.
   let backNavigation = false;
+  // The address this page last wrote. A Back that lands on it is the page the reader came
+  // back to, whatever the text says: matching words alone could swallow a followed link.
+  let pageWrittenHash = null;
   window.addEventListener('popstate', () => { backNavigation = true; });
 
   window.addEventListener('hashchange', () => {
     const shared = parseHash();
     if (backNavigation) {
+      // Cleared whatever happens next, so a popstate that brought no hash change cannot
+      // leave the flag set for a link the reader follows later.
       backNavigation = false;
-      if (draft.product && shared && shared.text === draft.text) {
-        // The address moved and the page did not: this is the page the reader came back to.
+      if (pageWrittenHash && location.hash === pageWrittenHash) {
         render();
         return;
       }

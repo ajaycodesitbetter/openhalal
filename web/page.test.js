@@ -2739,3 +2739,78 @@ test('a confidence of 61 now gets the hard-to-read line', async () => {
   await tick();
   assert.ok(!/hard to read/i.test(q.$('photo-status').textContent || ''), 'a clean photo does not');
 });
+
+// The class, not the route: a barcode verdict must not fall back to a text verdict because
+// the field is empty. Clearing it by hand used to be enough to turn Haram into nothing found.
+test('clearing the barcode field does not throw the product away', async () => {
+  const fetchImpl = (url) => (String(url).includes('rules.json')
+    ? Promise.resolve({ json: async () => RULES })
+    : Promise.resolve({ json: async () => ({ status: 1, product: {
+      product_name: 'Gummies', ingredients_text: 'sugar, salt',
+      labels_tags: [], additives_tags: [], ingredients_tags: ['en:pork-gelatin'] } }) }));
+  const p = await open({ fetch: fetchImpl });
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  await tick();
+  assert.ok(/verdict haram/.test(p.$('out').innerHTML), 'the barcode answer is haram');
+
+  p.$('ean').value = '';
+  p.click('go');
+  await tick();
+  await tick();
+  assert.ok(/verdict haram/.test(p.$('out').innerHTML), 'an empty field keeps the barcode verdict');
+  assert.ok(/Gummies/.test(p.$('out').innerHTML), 'and the product name with it');
+});
+
+// A reload restores the text alone, so the barcode draft is gone with the product. What must
+// not happen is the page claiming a clean label: the photo's own headline is the guard, and
+// the restore has to keep the verdict a text verdict rather than inventing a product.
+test('a reload of a barcode answer is a text verdict, not a product one', async () => {
+  const fetchImpl = (url) => (String(url).includes('rules.json')
+    ? Promise.resolve({ json: async () => RULES })
+    : Promise.resolve({ json: async () => ({ status: 0 }) }));
+  const p = await open({ hash: '#text=' + encodeURIComponent('sugar, salt'), fetch: fetchImpl });
+  await tick();
+  await tick();
+  assert.ok(p.state().verdict, 'the restored text is checked');
+  assert.ok(!/Gummies/.test(p.$('out').innerHTML), 'and no product name is claimed');
+  assert.ok(/text alone/i.test(p.$('out').innerHTML), 'the link line says what was checked');
+});
+
+// The help line keeps the recognition's own reason in front of it, in the page's language.
+test('the failed-photo help keeps the reason and is translated', async () => {
+  const ocr = makeOcr('sugar, salt');
+  ocr.recognise = async () => { throw new Error('boom'); };
+  const p = await open({
+    ocr,
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : Promise.resolve({ json: async () => ({ status: 0 }) })),
+  });
+  await p.photo();
+  await tick();
+  await tick();
+  const status = p.$('photo-status').textContent || '';
+  assert.ok(/Text recognition failed/i.test(status), 'the reason is there');
+  assert.ok(/Edit the text/i.test(status), 'and the help after it');
+});
+
+// The boundary the threshold actually draws: 79 warns, 80 does not.
+test('the hard-to-read line stops at 80', async () => {
+  const at = async (confidence) => {
+    const ocr = makeOcr('SUGAR, GELATIN');
+    ocr.recognise = async () => ({ text: 'SUGAR, GELATIN', confidence, truncated: false });
+    const p = await open({
+      ocr,
+      fetch: (url) => (String(url).includes('rules.json')
+        ? Promise.resolve({ json: async () => RULES })
+        : Promise.resolve({ json: async () => ({ status: 0 }) })),
+    });
+    await p.photo();
+    await tick();
+    return p.$('photo-status').textContent || '';
+  };
+  assert.ok(/hard to read/i.test(await at(79)), '79 warns');
+  assert.ok(!/hard to read/i.test(await at(80)), '80 does not');
+});

@@ -18,10 +18,13 @@ import hashlib
 import json
 import os
 import sys
+import time
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MANIFEST = os.path.join(ROOT, "web", "ocr-assets.json")
+DOWNLOAD_DEADLINE_SECONDS = 300
+
 CHUNK = 1 << 16
 
 
@@ -71,9 +74,17 @@ def fetch(asset, dest):
     partial = path + ".part"
     digest = hashlib.sha256()
     written = 0
+    # The socket timeout bounds one read, not the download: a server that drips a byte at a
+    # time can hold a deploy open for as long as it likes. This is the whole transfer.
+    deadline = time.monotonic() + DOWNLOAD_DEADLINE_SECONDS
     try:
         with urllib.request.urlopen(asset["url"], timeout=60) as response, open(partial, "wb") as out:
             for block in iter(lambda: response.read(CHUNK), b""):
+                if time.monotonic() > deadline:
+                    raise AssetError(
+                        "download took longer than %d seconds: %s"
+                        % (DOWNLOAD_DEADLINE_SECONDS, asset["file"])
+                    )
                 written += len(block)
                 digest.update(block)
                 out.write(block)
