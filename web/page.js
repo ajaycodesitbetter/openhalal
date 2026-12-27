@@ -601,6 +601,8 @@
         // The cut-list marker is part of the review, so a reload brings it back with
         // the text: a reader who reloads is still looking at the same cut list.
         truncated: draft.truncated === true,
+        // The link's line is part of the review too: a reload must not quietly drop it.
+        linked: draft.linked === true,
         stamp: stamp,
       }));
       sessionStorage.setItem(PENDING_STAMP, stamp);
@@ -615,6 +617,7 @@
     let held = [];
     let shown = [];
     let truncated = false;
+    let linked = false;
     try {
       const stamp = sessionStorage.getItem(HELD_STAMP);
       const raw = sessionStorage.getItem(HELD_KEY);
@@ -634,10 +637,11 @@
         text = stored.text;
         shown = Array.isArray(stored.shown) ? stored.shown.filter((key) => typeof key === 'string') : [];
         truncated = stored.truncated === true;
+        linked = stored.linked === true;
       }
     } catch (_) { /* a payload that will not parse says nothing */ }
     if (text === null && held.length === 0) return null;
-    return { text: text, held: held, shown: shown, truncated: truncated };
+    return { text: text, held: held, shown: shown, truncated: truncated, linked: linked };
   }
 
   function abandonRequest() {
@@ -1138,7 +1142,10 @@
     // The marker goes in with the reading, so the review card the commit draws already
     // carries the line, and it lives on the draft from here on.
     commit({ text: result.text, kind: 'photoPending', photo: true, confidence: result.confidence,
-      truncated: Boolean(result.truncated), fromPhoto: true });
+      truncated: Boolean(result.truncated), fromPhoto: true,
+      // The text that just arrived is this photo's, not the link's the box may have been
+      // showing: the line would attribute it to a link that never carried it.
+      linked: false });
     resetEditor();
     // A cut list is worse than a doubtful read: the end of it was never seen. Either way
     // the text is under review, and the line says which of the two it is.
@@ -1490,7 +1497,10 @@
       // and a lookup still running on this page is still the reader's.
       if (shared.truncated && !draft.truncated) {
         draft = Object.assign({}, draft, { truncated: true });
-        // The card is drawn from the draft, so it has to be redrawn for the line to appear.
+        // The card is drawn from the draft, so it has to be redrawn for the line to appear,
+        // and what was drawn has to be stored: a reload reads the stored review, and a
+        // warning the reader can see now but not after a reload is a warning that moved.
+        remember({ text: draft.text, shown: draft.shown });
         render();
       } else {
         renderHash();
@@ -1528,7 +1538,8 @@
   // then recognised instead of being checked as something new.
   if (capturesPreEdit && storedPending && typeof storedPending.text === 'string') {
     commit({ text: storedPending.text, kind: 'photoPending', photo: true, held: restoredHeld,
-      shown: storedPending.shown, truncated: storedPending.truncated === true });
+      shown: storedPending.shown, truncated: storedPending.truncated === true,
+      linked: storedPending.linked === true });
   } else {
     const shared = parseHash();
     // The tombstone comes back before the text does, so a fragment the page opens

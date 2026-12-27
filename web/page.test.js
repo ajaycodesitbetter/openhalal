@@ -2537,3 +2537,49 @@ test('a link that opens as text says the verdict is scoped to the text', async (
   assert.ok(plain.state().verdict, 'the edited text is checked');
   assert.ok(!/text alone/i.test(plain.$('out').innerHTML), 'and the link line goes with the link text');
 });
+
+// The line belongs to the text the link carried. A photo taken on the same page brings new
+// text, and attributing that to the link would be the same lie in the other direction.
+test('a fresh photo on a page that opened a link takes the line away', async () => {
+  const fetchImpl = (url) => (String(url).includes('rules.json')
+    ? Promise.resolve({ json: async () => RULES })
+    : Promise.resolve({ json: async () => ({ status: 0 }) }));
+  const ocr = makeOcr('water, sugar');
+  const p = await open({ hash: '#text=' + encodeURIComponent('sugar, salt'), fetch: fetchImpl, ocr });
+  await tick();
+  await tick();
+  assert.ok(/text alone/i.test(p.$('out').innerHTML), 'the link says text alone');
+  await p.photo();
+  await tick();
+  p.click('photo-check');
+  await tick();
+  await tick();
+  assert.ok(p.state().verdict, 'the photo text is checked');
+  assert.ok(!/text alone/i.test(p.$('out').innerHTML), 'and the new text is not the link\'s');
+});
+
+// Recognition forces a confirmation for a link whose text the page remembers as a photo's.
+// The text is still the link's text, so the line has to survive that confirmation.
+test('a link whose text the page remembers keeps the line through the confirmation', async () => {
+  const reading = 'sugar, salt';
+  const ocr = makeOcr(reading);
+  const fetchImpl = (url) => (String(url).includes('rules.json')
+    ? Promise.resolve({ json: async () => RULES })
+    : Promise.resolve({ json: async () => ({ status: 0 }) }));
+  const p = await open({ ocr, fetch: fetchImpl });
+  await p.photo();
+  await tick();
+  p.click('photo-cancel');
+  await tick();
+
+  p.win.location.hash = '#text=' + encodeURIComponent(reading);
+  fire(p.win, 'hashchange');
+  await tick();
+  await tick();
+  assert.equal(p.state().review, true, 'the remembered text comes back into review');
+  p.click('photo-check');
+  await tick();
+  await tick();
+  assert.ok(p.state().verdict, 'the confirmed text is checked');
+  assert.ok(/text alone/i.test(p.$('out').innerHTML), 'and the line came with the link');
+});

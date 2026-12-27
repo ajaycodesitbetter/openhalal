@@ -360,7 +360,10 @@
       // the reading rather than about who confirmed it, so a review that starts here still
       // knows the end of the list was never seen.
       return commit(state, { text: value, kind: 'photoPending', photo: true,
-        truncated: Boolean(extra && extra.truncated === true) });
+        truncated: Boolean(extra && extra.truncated === true),
+        // The text is still the link's text even though the page remembers it as a photo's,
+        // so that fact comes with it, and the line survives the confirmation recognition forces.
+        linked: Boolean((extra && extra.linked === true) || state.linked === true) });
     }
     // A review can end by being replaced rather than discarded, and the transition
     // remembers what it held without this path having to say so.
