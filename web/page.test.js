@@ -2331,3 +2331,43 @@ test('a section link drops a finished lookup line and keeps an OCR line', async 
   await tick();
   assert.equal(doubtful.$('photo-status').textContent, said, 'and an OCR line stays on the page it describes');
 });
+
+// The field being empty is the fact that decides the wording, not whether this line emptied
+// it: a reader who cleared it themselves has the same way back.
+test('a failure says the field is clear when the reader emptied it themselves', async () => {
+  let release = null;
+  const pending = new Promise((resolve) => { release = resolve; });
+  const p = await open({
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : pending),
+  });
+  p.type('water, sugar, salt');
+  await tick();
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  p.$('ean').value = '';
+  release({ json: async () => ({ status: 0 }) });
+  await tick();
+  await tick();
+  const line = p.$('photo-status').textContent || '';
+  assert.ok(/not found/i.test(line), 'the failure is reported');
+  assert.ok(/field is clear/i.test(line), 'and it says the field is clear, because it is: ' + line);
+});
+
+// A photo's failure guidance describes the text on screen, so a section link keeps it; only
+// a finished lookup's line belongs to the page the reader left.
+test('a section link keeps a failed photo guidance', async () => {
+  const bad = makeOcr('sugar, salt');
+  bad.recognise = async () => { throw new Error('engine'); };
+  const p = await open({ ocr: bad });
+  await p.photo();
+  await tick();
+  const said = p.$('photo-status').textContent || '';
+  assert.ok(/Text recognition failed/i.test(said), 'the failure is reported: ' + said);
+  p.win.location.hash = '#contribute';
+  fire(p.win, 'hashchange');
+  await tick();
+  assert.equal(p.$('photo-status').textContent, said, 'and a section link does not take the guidance with it');
+});

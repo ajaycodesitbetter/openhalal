@@ -1190,9 +1190,11 @@
         // themselves.
         const cleared = clearSubmittedCode();
         // What the reader can do next, in the same breath as what went wrong - and only
-        // what is true: the field is clear only when it still held the code that failed.
-        setNotice({ source: 'ui', key: cleared ? 'notFound' : 'notFoundKept',
-          fallback: cleared
+        // what is true. The field being empty is the fact that matters, not whether this
+        // line emptied it: a reader who cleared it themselves has the same way back.
+        const empty = !$('ean').value.replace(/\D/g, '');
+        setNotice({ source: 'scan', key: empty ? 'notFound' : 'notFoundKept',
+          fallback: empty
             ? 'Product not found on Open Food Facts. The field is clear: press Check to check the ingredients instead.'
             : 'Product not found on Open Food Facts. Check will look this code up again: clear the field to check the ingredients instead.',
           kind: 'err' });
@@ -1214,8 +1216,9 @@
       // Same as a lookup that found nothing: it stays hidden, the code that failed is
       // cleared, and Check falls through to the text.
       const cleared = clearSubmittedCode();
-      setNotice({ source: 'ui', key: cleared ? 'unavailable' : 'unavailableKept',
-        fallback: cleared
+      const empty = !$('ean').value.replace(/\D/g, '');
+      setNotice({ source: 'scan', key: empty ? 'unavailable' : 'unavailableKept',
+        fallback: empty
           ? 'Open Food Facts could not be reached. The field is clear: press Check to check the ingredients instead.'
           : 'Open Food Facts could not be reached. Check will look this code up again: clear the field to check the ingredients instead.',
         kind: 'err' });
@@ -1434,9 +1437,9 @@
       const textLink = /(^|[#&])text(=|&|$)/.test(location.hash);
       if (textLink) settleStrandedRequest(location.hash);
       // A line left by a lookup that has already finished belongs to the page the reader
-      // left, not to the anchor they asked for. Only the page's own scan lines go: an
-      // OCR line describes the text on screen and stays with it.
-      else if (!activeRequest && notice && notice.source === 'ui') {
+      // left, not to the anchor they asked for. Only a scan's own line goes: an OCR line or
+      // a photo's guidance describes the text on screen and stays with it.
+      else if (!activeRequest && notice && notice.source === 'scan') {
         notice = null;
         renderNotice();
       }
