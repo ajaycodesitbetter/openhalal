@@ -2518,6 +2518,19 @@ test('a link that opens as text says the verdict is scoped to the text', async (
   assert.ok(/Gummies/.test(barcode.$('out').innerHTML), 'the barcode answer landed');
   assert.ok(!/text alone/i.test(barcode.$('out').innerHTML), 'and the page with product evidence claims nothing');
 
+  // A link that then gets a barcode answer has product evidence beside the verdict, so the
+  // line would be false there and must not be shown, whichever order the two arrived in.
+  const mixed = await open({ hash: '#text=' + encodeURIComponent('sugar, salt'), fetch: fetchImpl });
+  await tick();
+  await tick();
+  assert.ok(/text alone/i.test(mixed.$('out').innerHTML), 'the link alone says text alone');
+  mixed.$('ean').value = '3017620422003';
+  mixed.click('go');
+  await tick();
+  await tick();
+  assert.ok(/Gummies/.test(mixed.$('out').innerHTML), 'the barcode answer landed on the same page');
+  assert.ok(!/text alone/i.test(mixed.$('out').innerHTML), 'and the line is gone once a product is behind the verdict');
+
   // The claim is about the link's text: text the reader writes here is their own.
   plain.type('sugar, salt, pork gelatin');
   await tick();
