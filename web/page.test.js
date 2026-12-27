@@ -2470,6 +2470,7 @@ test('a same-text link adding the marker does not discard a running lookup', asy
     labels_tags: [], additives_tags: [], ingredients_tags: [] } }) });
   await tick();
   await tick();
-  assert.ok(/Gummies|sugar, salt/.test(p.$('ing').value + p.$('out').innerHTML),
-    'and the lookup that was running still landed');
+  // The product name only exists if the answer landed: the box already holds 'sugar, salt',
+  // so matching the text would pass whether the lookup survived or not.
+  assert.ok(/Gummies/.test(p.$('out').innerHTML), 'and the lookup that was running still landed');
 });

@@ -1464,12 +1464,17 @@
       // being pending does not mean the page decoded this text itself: a marker saying the
       // list was cut is a warning, and dropping it is the wrong way round. It is only ever
       // added here, never taken away, and the review stays open either way.
-      // Quiet: the text has not changed, so a lookup still running on this page is still
-      // the reader's. Only the warning is added.
+      // The epoch is what makes a request stale, and this is not the text moving: it is the
+      // same words with one more fact about where they came from. So the flag is written
+      // onto the draft rather than through a transition - even a quiet one bumps the epoch,
+      // and a lookup still running on this page is still the reader's.
       if (shared.truncated && !draft.truncated) {
-        adoptState(OpenHalalDraft.commit(draft, { truncated: true }), true);
+        draft = Object.assign({}, draft, { truncated: true });
+        // The card is drawn from the draft, so it has to be redrawn for the line to appear.
+        render();
+      } else {
+        renderHash();
       }
-      renderHash();
       return;
     }
     // Only a shared draft can be left alone by a fragment: a barcode draft with
