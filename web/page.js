@@ -1296,6 +1296,14 @@
           kind: 'err' });
         return;
       }
+      // The reader may have typed another code while this lookup was out. The answer belongs
+      // to the code that was asked for, not to whatever is in the field now, so it is dropped
+      // rather than shown beside a code it does not describe. Two reviewers named this
+      // sequence and a test settled it: the older product landed beside the new digits.
+      if ($('ean').value.replace(/\D/g, '') !== code) {
+        finishRequest(request);
+        return;
+      }
       const p = d.product;
       finishRequest(request);
       // status: 1 promises a product. Without one there is nothing to check and nothing to

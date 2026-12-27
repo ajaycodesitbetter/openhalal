@@ -2816,3 +2816,61 @@ test('the hard-to-read line stops at 80', async () => {
   assert.ok(/hard to read/i.test(await at(79)), '79 warns');
   assert.ok(!/hard to read/i.test(await at(80)), '80 does not');
 });
+
+// The answer belongs to the code that was asked for. A reader who types another code while a
+// lookup is out must not get the earlier product shown beside the new digits.
+test('an answer does not land beside a code the reader has since changed', async () => {
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  const p = await open({
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : pending),
+  });
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  p.$('ean').value = '5000159484695';
+  release({ json: async () => ({ status: 1, product: {
+    product_name: 'Gummies', ingredients_text: 'sugar, salt',
+    labels_tags: [], additives_tags: [], ingredients_tags: ['en:pork-gelatin'] } }) });
+  await tick();
+  await tick();
+  assert.ok(!/Gummies/.test(p.$('out').innerHTML), 'the older product is not shown');
+  assert.equal(p.$('ean').value, '5000159484695', 'and the code the reader typed is untouched');
+});
+
+// The three states of the clean-verdict rule, one test each: a barcode answer that holds its
+// product keeps the plain headline; text that arrived by photo and text that arrived by link
+// each get their own.
+test('a barcode answer with a clean product keeps the plain headline', async () => {
+  const p = await open({
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : Promise.resolve({ json: async () => ({ status: 1, product: {
+        product_name: 'Gummies', ingredients_text: 'sugar, salt',
+        labels_tags: [], additives_tags: [], ingredients_tags: [] } }) })),
+  });
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  await tick();
+  const html = p.$('out').innerHTML;
+  assert.ok(/verdict no_forbidden/.test(html), 'nothing forbidden is found');
+  assert.ok(/No forbidden ingredient found/.test(html), 'and the plain headline is kept');
+});
+
+test('text that arrived by link gets the text-alone headline', async () => {
+  const p = await open({
+    hash: '#text=' + encodeURIComponent('sugar, salt'),
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : Promise.resolve({ json: async () => ({ status: 0 }) })),
+  });
+  await tick();
+  await tick();
+  const html = p.$('out').innerHTML;
+  assert.ok(/verdict no_forbidden/.test(html), 'nothing forbidden is found');
+  assert.ok(/Nothing found in the text alone/.test(html), 'and the headline says what was checked');
+  assert.ok(!/No forbidden ingredient found/.test(html), 'not the plain one');
+});
