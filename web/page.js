@@ -158,11 +158,9 @@
     "notice": "Cet outil aide à examiner les ingrédients ; il ne rend pas d’avis religieux. En cas de doute, contactez le fabricant ou un organisme de certification.",
     "lookingUp": "Recherche du code-barres…",
     "notFound": "Produit introuvable dans Open Food Facts. Le champ est vide : appuyez sur Vérifier pour vérifier les ingrédients.",
-    "unavailable": "Impossible de joindre Open Food Facts. Le champ est vide : appuyez sur Vérifier pour vérifier les ingrédients.",
-    "notFoundKept": "Produit introuvable dans Open Food Facts. Vérifier recherche le code du champ : videz-le pour vérifier plutôt les ingrédients.",
     "notFoundOther": "Produit introuvable dans Open Food Facts. Le code du champ est un autre code et n’a pas été recherché : appuyez sur Vérifier pour le rechercher, ou videz-le pour vérifier les ingrédients.",
-    "unavailableKept": "Impossible de joindre Open Food Facts. Vérifier recherche le code du champ : videz-le pour vérifier plutôt les ingrédients.",
-    "unavailableOther": "Impossible de joindre Open Food Facts. Le code du champ est un autre code et n’a pas été recherché : appuyez sur Vérifier pour le rechercher, ou videz-le pour vérifier les ingrédients.",
+    "failed": "La recherche n’a pas pu aboutir. Le champ est vide : appuyez sur Vérifier pour vérifier les ingrédients.",
+    "failedOther": "La recherche n’a pas pu aboutir pour le code envoyé. Le code du champ est un autre code et n’a pas été recherché : appuyez sur Vérifier pour le rechercher, ou videz-le pour vérifier les ingrédients.",
     "rulesFailed": "Les règles n’ont pas pu être chargées : rien ne peut être vérifié. Rechargez la page pour réessayer."
   },
   "ar": {
@@ -212,11 +210,9 @@
     "notice": "هذه الأداة تساعدك على مراجعة المكوّنات ولا تقدّم فتوى. عند الشك، اسأل الشركة المصنّعة أو جهة الاعتماد.",
     "lookingUp": "جارٍ البحث عن الرمز الشريطي…",
     "notFound": "لم يُعثر على المنتج في Open Food Facts. الحقل فارغ: اضغط على تحقّق للتحقّق من المكوّنات.",
-    "unavailable": "تعذّر الاتصال بخدمة Open Food Facts. الحقل فارغ: اضغط على تحقّق للتحقّق من المكوّنات.",
-    "notFoundKept": "لم يُعثر على المنتج في Open Food Facts. يبحث تحقّق عن الرمز الموجود في الحقل: أفرغه لتتحقّق من المكوّنات بدلاً من ذلك.",
     "notFoundOther": "لم يُعثر على المنتج في Open Food Facts. الرمز الموجود في الحقل رمز آخر ولم يُبحث عنه: اضغط تحقّق للبحث عنه، أو أفرغه لتتحقّق من المكوّنات.",
-    "unavailableKept": "تعذّر الاتصال بخدمة Open Food Facts. يبحث تحقّق عن الرمز الموجود في الحقل: أفرغه لتتحقّق من المكوّنات بدلاً من ذلك.",
-    "unavailableOther": "تعذّر الاتصال بخدمة Open Food Facts. الرمز الموجود في الحقل رمز آخر ولم يُبحث عنه: اضغط تحقّق للبحث عنه، أو أفرغه لتتحقّق من المكوّنات.",
+    "failed": "تعذّر إتمام البحث. الحقل فارغ: اضغط على تحقّق للتحقّق من المكوّنات.",
+    "failedOther": "تعذّر إتمام البحث للرمز المُرسل. الرمز الموجود في الحقل رمز آخر ولم يُبحث عنه: اضغط تحقّق للبحث عنه، أو أفرغه لتتحقّق من المكوّنات.",
     "rulesFailed": "تعذّر تحميل القواعد، فلا يمكن التحقّق من أي شيء. أعد تحميل الصفحة للمحاولة مرة أخرى."
   }
 };
@@ -349,6 +345,9 @@
   // Only the request in this slot may report progress or commit a result.
   let requestSeq = 0;
   let activeRequest = null;
+  // The controller of the lookup that is out, so a request the reader has moved past can be
+  // stopped rather than left to hold its connection until its own deadline.
+  let activeAbort = null;
 
   // Whether this browser reports the pre-edit value at all. There is no
   // BeforeInputEvent global in any browser: the event's interface is InputEvent, and
@@ -669,6 +668,18 @@
 
   function abandonRequest() {
     activeRequest = null;
+    abortLookup();
+  }
+
+  // A lookup the reader has moved past has no reason to keep its socket: the abort lands in
+  // its catch, which returns at once because the request is no longer current.
+  function abortLookup() {
+    if (!activeAbort) return;
+    const controller = activeAbort;
+    activeAbort = null;
+    try {
+      controller.abort();
+    } catch (_) { /* already gone */ }
   }
 
   // A result belongs to the text it was computed for. While a request is out, and if it
@@ -693,6 +704,10 @@
     // had before either of them, or declining it restores a hidden panel over a verdict
     // that was on screen.
     const wasHidResult = activeRequest ? activeRequest.wasHidResult : requestHidResult;
+    // A lookup the page has moved past is not worth waiting for, whichever handler replaced it:
+    // a second Check and a photo chosen mid-lookup both arrive here, so the cancellation lives at
+    // the one boundary every replacement crosses, after the visibility it inherited is recorded.
+    abortLookup();
     requestHidResult = true;
     render();
     requestSeq += 1;
@@ -718,6 +733,20 @@
   function setNotice(next) {
     notice = next;
     renderNotice();
+  }
+
+  // A promise that rejects when the deadline passes, so a wait the browser will not abandon
+  // still ends. It is local rather than shared: the page's other deadline helper lives in
+  // ocr.js, which is a separate module loaded only once a photo is chosen, so it is not
+  // reachable from here.
+  function withDeadline(promise, ms) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('timeout')), ms);
+      Promise.resolve(promise).then(
+        (value) => { clearTimeout(timer); resolve(value); },
+        (error) => { clearTimeout(timer); reject(error); },
+      );
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -1085,6 +1114,15 @@
   // photo it was for rather than the queue.
   const SCRIPT_TIMEOUT_MS = 20000;
 
+  // The lookup is the only network wait on the page without a deadline of its own: without
+  // one, a request that never settles leaves "Looking up the barcode…" on screen with the
+  // verdict hidden and no way back but a reload.
+  // Fifteen seconds, because this is one small JSON document from a public API while the reader
+  // is standing in a shop: the page's other deadlines are for downloads (twenty seconds for
+  // rules.json, up to eight minutes for the OCR worker and its model), and a lookup that has not
+  // answered in fifteen seconds has failed as far as the reader is concerned.
+  const BARCODE_TIMEOUT_MS = 15000;
+
   function loadOcrScript() {
     const ms = options && Number.isFinite(options.scriptTimeoutMs) ? options.scriptTimeoutMs : SCRIPT_TIMEOUT_MS;
     return new Promise((resolve, reject) => {
@@ -1280,7 +1318,55 @@
     setNotice({ source: 'ui', key: 'lookingUp', fallback: 'Looking up the barcode…' });
     try {
       const url = `https://world.openfoodfacts.org/api/v2/product/${code}.json?fields=product_name,ingredients_text,labels_tags,additives_tags,ingredients_tags`;
-      const d = await (await fetch(url)).json();
+      // One deadline for the whole lookup, headers and body both: a server that sends headers
+      // and then stalls its body is the case a fetch-only deadline misses. One timer, not two:
+      // the wait ending is what aborts the request, so there is no second timer on the same
+      // deadline that a scheduler could let the wait clear before it fires. What this cannot do:
+      // a fetch that ignores the abort keeps running on its own, and a superseded lookup's timer
+      // can linger until the deadline. Neither can put anything on screen, because every handler
+      // fences on the currency check before it writes.
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timeoutMs = options && Number.isFinite(options.barcodeTimeoutMs) && options.barcodeTimeoutMs > 0
+        ? options.barcodeTimeoutMs
+        : BARCODE_TIMEOUT_MS;
+      activeAbort = controller;
+      let d;
+      try {
+        d = await withDeadline((async () => {
+          const response = await fetch(url, controller ? { signal: controller.signal } : undefined);
+          // The status is read before the body, so a 404 is a 404 whatever its body does. Two
+          // answers mean the product does not exist: a 404, which is how Open Food Facts says it
+          // has no such barcode, and a served body with status 0, which the check below covers.
+          // Any other failing status is a lookup that did not complete and is never read as a body.
+          if (response && response.status === 404) {
+            // Nothing will read this body, and an unread one can keep streaming after the answer
+            // is returned: the deadline that would have ended the wait is cleared and the
+            // controller dropped, so cancel it here, best effort.
+            // Guarded apart: a cancel that throws must not take the abort with it.
+            try {
+              if (response.body && typeof response.body.cancel === 'function') {
+                Promise.resolve(response.body.cancel()).catch(function () {});
+              }
+            } catch (_) { /* a body that will not cancel is not worth an exception */ }
+            try {
+              if (controller) controller.abort();
+            } catch (_) { /* already gone */ }
+            return { status: 0 };
+          }
+          if (response && response.status >= 400) throw new Error('http-' + response.status);
+          return response.json();
+        })(), timeoutMs);
+      } catch (error) {
+        // The wait is over, so the request is: the signal is aborted here and the wait is bounded,
+        // and closing the socket is the browser's side of that. It does not depend on the order of
+        // two timers, because there is only one.
+        if (controller) {
+          try { controller.abort(); } catch (_) { /* already gone */ }
+        }
+        throw error;
+      } finally {
+        if (activeAbort === controller) activeAbort = null;
+      }
       if (!requestCurrent(request)) return;
       if (d.status !== 1) {
         finishRequest(request);
@@ -1290,7 +1376,7 @@
         // cleared out of the field. Leaving it there makes Check repeat the same failed
         // lookup, which is a way back the reader has to discover by clearing the field
         // themselves.
-        const cleared = clearSubmittedCode();
+        clearSubmittedCode();
         // What the reader can do next, in the same breath as what went wrong - and only
         // what is true. The field being empty is the fact that matters, not whether this
         // line emptied it: a reader who cleared it themselves has the same way back.
@@ -1300,13 +1386,14 @@
         // as a failure reads as that code having failed.
         // What the line says follows the field as it is now, not how it got there: an empty
         // field is clear whoever emptied it, and a different code is one never looked up.
-        const other = !empty && $('ean').value.replace(/\D/g, '') !== code;
-        setNotice({ source: 'scan', key: empty ? 'notFound' : (other ? 'notFoundOther' : 'notFoundKept'),
+        // Two states, and no third: the code that failed is cleared when the field still holds
+        // it, so a field that holds it is empty by the time this line is written. The "kept"
+        // line an earlier round had here described a field holding the failed code, which
+        // clearSubmittedCode() makes impossible, so it and its two translations are gone.
+        setNotice({ source: 'scan', key: empty ? 'notFound' : 'notFoundOther',
           fallback: empty
             ? 'Product not found on Open Food Facts. The field is clear: press Check to check the ingredients instead.'
-            : (other
-              ? 'Product not found on Open Food Facts. The code in the field is another one and has not been looked up: press Check to look it up, or clear it to check the ingredients.'
-              : 'Product not found on Open Food Facts. Check will look up the code in the field: clear it to check the ingredients instead.'),
+            : 'Product not found on Open Food Facts. The code in the field is another one and has not been looked up: press Check to look it up, or clear it to check the ingredients.',
           kind: 'err' });
         return;
       }
@@ -1343,15 +1430,16 @@
       finishRequest(request);
       // Same as a lookup that found nothing: it stays hidden, the code that failed is
       // cleared, and Check falls through to the text.
-      const cleared = clearSubmittedCode();
+      clearSubmittedCode();
       const empty = !$('ean').value.replace(/\D/g, '');
-      const other = !empty && $('ean').value.replace(/\D/g, '') !== code;
-      setNotice({ source: 'scan', key: empty ? 'unavailable' : (other ? 'unavailableOther' : 'unavailableKept'),
+      // One neutral line for every way the lookup can fail to complete: an HTTP error, a
+      // connection failure, a timeout, a body that will not parse. None of them is a product
+      // that does not exist, and none of them tells the reader whether the service was reached:
+      // a 429 answered, a dead connection did not, and the page does not claim either way.
+      setNotice({ source: 'scan', key: empty ? 'failed' : 'failedOther',
         fallback: empty
-          ? 'Open Food Facts could not be reached. The field is clear: press Check to check the ingredients instead.'
-          : (other
-            ? 'Open Food Facts could not be reached. The code in the field is another one and has not been looked up: press Check to look it up, or clear it to check the ingredients.'
-            : 'Open Food Facts could not be reached. Check will look up the code in the field: clear it to check the ingredients instead.'),
+          ? 'The lookup could not be completed. The field is clear: press Check to check the ingredients instead.'
+          : 'The lookup could not be completed for the code that was submitted. The code in the field is another one and has not been looked up: press Check to look it up, or clear it to check the ingredients.',
         kind: 'err' });
     }
   }

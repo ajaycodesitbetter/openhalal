@@ -287,6 +287,7 @@ async function open(options) {
   page.start(doc, {
     scriptTimeoutMs: settings.scriptTimeoutMs,
     rulesDeadlineMs: settings.rulesDeadlineMs,
+    barcodeTimeoutMs: settings.barcodeTimeoutMs,
     window: win,
     // The draft the page is using, with one addition: the kind it last moved to, so the
     // checker wrapper can tell a check on confirmed text from a check on a review. Every
@@ -1929,6 +1930,7 @@ test('a wired example link supplying the discarded photo text is not trusted eit
 // text, and it is the only way a reader gets the panel back after a lookup that failed.
 test('Check with an empty barcode shows the text verdict again', async () => {
   const p = await open({
+    barcodeTimeoutMs: 300,
     fetch: (url) => (String(url).includes('rules.json')
       ? Promise.resolve({ json: async () => RULES })
       : new Promise(() => {})),
@@ -1954,6 +1956,7 @@ test('Check with an empty barcode shows the text verdict again', async () => {
 // lookup, or declining it restores a hidden panel over a verdict the reader could see.
 test('a photo chosen while a lookup is in flight records the visibility from before it', async () => {
   const p = await open({
+    barcodeTimeoutMs: 300,
     photoText: 'sugar, salt',
     fetch: (url) => (String(url).includes('rules.json')
       ? Promise.resolve({ json: async () => RULES })
@@ -2186,6 +2189,7 @@ test('a rules fetch that never settles ends in the notice', async () => {
 // so a decline takes it with it.
 test('declining a photo clears a barcode that was submitted and never answered', async () => {
   const p = await open({
+    barcodeTimeoutMs: 300,
     photoText: 'sugar, salt',
     fetch: (url) => (String(url).includes('rules.json')
       ? Promise.resolve({ json: async () => RULES })
@@ -2924,4 +2928,329 @@ test('after an edit of a link\'s text the page says nothing about the link', asy
   assert.ok(p.state().verdict, 'the edited text is checked');
   assert.ok(!/text alone/i.test(html), 'and the link line is gone');
   assert.ok(/No forbidden ingredient found/.test(html), 'with the plain headline, on text the reader now owns');
+});
+
+// The lookup is the only network wait on the page that had no deadline. A request that never
+// settles has to end in the same line as one that cannot be reached, not in "Looking up the
+// barcode…" for ever with the verdict hidden.
+const RULES_ANSWER = (url) => (String(url).includes('rules.json')
+  ? Promise.resolve({ json: async () => RULES })
+  : null);
+
+// Polls until the check passes, so no test depends on one fixed sleep being long enough.
+async function until(check, ms) {
+  const started = Date.now();
+  while (Date.now() - started < ms) {
+    if (check()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  return check();
+}
+
+const statusLine = (p) => p.$('photo-status').textContent || '';
+
+test('a barcode lookup that never settles ends in the unavailable line', async () => {
+  const p = await open({
+    barcodeTimeoutMs: 60,
+    fetch: (url) => RULES_ANSWER(url) || new Promise(() => {}),
+  });
+  p.type('water, sugar, salt');
+  await tick();
+  assert.ok(p.state().verdict, 'the typed text has a verdict on screen');
+
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  assert.ok(/looking up/i.test(statusLine(p)), 'the line is there while it runs');
+  assert.equal(p.state().verdict, null, 'and the old verdict is hidden');
+
+  assert.ok(await until(() => /could not be completed/i.test(statusLine(p)), 2000), 'the deadline ends the lookup');
+  assert.equal(p.$('ean').value, '', 'the code that failed is cleared');
+  assert.equal(p.state().verdict, null, 'and no verdict was invented for it');
+});
+
+// One deadline covers the headers and the body. Two budgets of the same length would let a
+// response that arrives late and then stalls run for twice the deadline. The fetch here takes
+// three fifths of the deadline, so a second budget would still be waiting when this asserts, and
+// the headers-arrived flag means a slow machine cannot make a header timeout look like a pass.
+test('a lookup whose body stalls ends at one deadline, not two', async () => {
+  const deadline = 500;
+  let headersArrived = false;
+  const p = await open({
+    barcodeTimeoutMs: deadline,
+    fetch: (url) => RULES_ANSWER(url) || new Promise((resolve) => {
+      setTimeout(() => {
+        headersArrived = true;
+        resolve({ json: () => new Promise(() => {}) });
+      }, 300);
+    }),
+  });
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  assert.ok(/looking up/i.test(statusLine(p)), 'the lookup is running');
+  assert.ok(await until(() => /could not be completed/i.test(statusLine(p)), deadline + 200),
+    'one deadline ends it, headers and body together');
+  assert.equal(headersArrived, true,
+    'the headers had arrived before the body stalled, so a header timeout is not what ended it');
+});
+
+// The deadline has to reach the request, not only the wait: a fetch that never settles otherwise
+// holds its connection until the browser gives up. What a test can see is that the page aborts the
+// controller it handed to the fetch; closing the socket is the browser's side of that.
+test('the deadline aborts the request, not only the wait', async () => {
+  let signal = null;
+  const p = await open({
+    barcodeTimeoutMs: 60,
+    fetch: (url, init) => {
+      if (RULES_ANSWER(url)) return RULES_ANSWER(url);
+      signal = init && init.signal;
+      return new Promise(() => {});
+    },
+  });
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  assert.ok(signal, 'the request carries a signal');
+  assert.equal(signal.aborted, false, 'and is not aborted while it runs');
+  assert.ok(await until(() => /could not be completed/i.test(statusLine(p)), 2000), 'the deadline ends the lookup');
+  assert.equal(signal.aborted, true, 'and the page aborted the controller it passed to the fetch');
+});
+
+// A lookup the reader has moved past is not worth waiting for: the new request owns the page.
+// The old answer is released here after the new lookup has started, so what is asserted is that
+// a late settle cannot write the field or the line either, not only that it cannot commit.
+test('a lookup the reader has replaced is aborted, not left holding its connection', async () => {
+  const signals = [];
+  const releases = [];
+  const p = await open({
+    barcodeTimeoutMs: 300,
+    fetch: (url, init) => {
+      if (RULES_ANSWER(url)) return RULES_ANSWER(url);
+      signals.push(init && init.signal);
+      return new Promise((resolve) => { releases.push(resolve); });
+    },
+  });
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  assert.equal(signals.length, 1, 'the first lookup is out');
+  assert.equal(signals[0].aborted, false, 'and still running');
+
+  p.$('ean').value = '5000159484695';
+  p.click('go');
+  await tick();
+  assert.equal(signals[0].aborted, true, 'the superseded lookup is aborted');
+  assert.equal(signals.length, 2, 'and the new one is out');
+  assert.equal(p.$('ean').value, '5000159484695', 'with the code the reader typed');
+
+  // The first lookup answers now, with a product whose tags would make it haram.
+  releases[0]({ json: async () => ({ status: 1, product: {
+    product_name: 'Gummies', ingredients_text: 'sugar, salt',
+    labels_tags: [], additives_tags: [], ingredients_tags: ['en:pork-gelatin'] } }) });
+  await tick();
+  await tick();
+  assert.equal(p.$('ean').value, '5000159484695', 'and the late answer did not touch the field');
+  assert.ok(/looking up/i.test(statusLine(p)), 'nor replace the line for the lookup that is running');
+  assert.ok(!/Gummies/.test(p.$('out').innerHTML), 'nor draw its product');
+  assert.equal(p.state().verdict, null, 'and no verdict is on screen');
+});
+
+// The injected deadline exists for tests, so a value that is not a deadline at all must fall
+// back to the shipped one rather than aborting every lookup the moment it starts. The timer
+// delays are recorded rather than waited out: fifteen seconds of test time would prove the same
+// thing, and the delay itself is the fact that matters.
+test('an injected deadline that is not a positive finite number falls back to the shipped one', async () => {
+  const realSetTimeout = global.setTimeout;
+  let delays = [];
+  global.setTimeout = (fn, ms, ...rest) => {
+    delays.push(ms);
+    return realSetTimeout(fn, ms, ...rest);
+  };
+  try {
+    // 0 and -5 are what a guard of Number.isFinite alone would accept, and Infinity and the string
+    // '40' are what a guard of `> 0` alone would accept, so a guard that keeps only one half of
+    // the condition fails here.
+    for (const bad of [0, -5, Infinity, '40']) {
+      delays = [];
+      let release = null;
+      const p = await open({
+        barcodeTimeoutMs: bad,
+        fetch: (url) => RULES_ANSWER(url) || new Promise((resolve) => { release = resolve; }),
+      });
+      // The spy starts here, after start-up: a timer the page armed while it was setting itself
+      // up is not the lookup's deadline and must not be able to answer for it.
+      delays = [];
+      p.$('ean').value = '3017620422003';
+      p.click('go');
+      await tick();
+      assert.ok(/looking up/i.test(statusLine(p)), 'the lookup runs');
+      assert.ok(delays.includes(15000), 'the shipped deadline is armed for an injected ' + bad);
+      release({ json: async () => ({ status: 0 }) });
+      await tick();
+      await tick();
+    }
+  } finally {
+    global.setTimeout = realSetTimeout;
+  }
+});
+
+// The replacement boundary is shared: a photo chosen while a lookup is out replaces the request
+// exactly as a second Check does, so the cancellation belongs there. The recognition is held open
+// here, because a photo that has landed already ends the lookup through the draft change; the
+// window that matters is between choosing the photo and its text arriving, and a lookup that
+// keeps its socket through it is the one this proves closed.
+test('a photo chosen while a lookup is out aborts it, and its late answer cannot commit', async () => {
+  let signal = null;
+  let releaseLookup = null;
+  let releaseOcr = null;
+  const ocr = makeOcr('sugar, salt');
+  ocr.recognise = () => new Promise((resolve) => { releaseOcr = resolve; });
+  const p = await open({
+    ocr,
+    barcodeTimeoutMs: 300,
+    fetch: (url, init) => {
+      if (RULES_ANSWER(url)) return RULES_ANSWER(url);
+      signal = init && init.signal;
+      return new Promise((resolve) => { releaseLookup = resolve; });
+    },
+  });
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  assert.equal(signal.aborted, false, 'the lookup is out');
+
+  await p.photo();
+  assert.equal(signal.aborted, true, 'choosing the photo aborted the lookup before its text arrived');
+  assert.equal(p.state().review, false, 'and nothing has landed yet: the recognition is still out');
+
+  releaseOcr({ text: 'sugar, salt', confidence: 90 });
+  await tick();
+  await tick();
+  assert.equal(p.state().review, true, 'the photo lands in review');
+
+  releaseLookup({ json: async () => ({ status: 1, product: {
+    product_name: 'Gummies', ingredients_text: 'sugar, salt',
+    labels_tags: [], additives_tags: [], ingredients_tags: ['en:pork-gelatin'] } }) });
+  await tick();
+  await tick();
+  assert.ok(!/Gummies/.test(p.$('out').innerHTML), 'the late barcode answer did not land');
+  assert.equal(p.state().review, true, 'and the review is still what the page holds');
+});
+
+// Every way a lookup can fail to complete gets one neutral line. Two answers mean the product
+// does not exist, a 404 and a served body with status 0, and both take the not-found line. The
+// two must not collapse into each other, in either direction, and the page must not claim whether
+// the service was reached: a 429 answered, a dead connection did not, and the line says neither.
+const LOOKUP_FAILED = /could not be completed/i;
+const NOT_FOUND = /product not found/i;
+const WITHOUT_PRODUCT = /answered without a product/i;
+
+async function lookupLine(response) {
+  const p = await open({
+    fetch: (url) => RULES_ANSWER(url) || (typeof response === 'function' ? response() : Promise.resolve(response)),
+  });
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  await tick();
+  return statusLine(p);
+}
+
+test('a 503 with a JSON error body reads as a lookup that did not complete', async () => {
+  const line = await lookupLine({ ok: false, status: 503, json: async () => ({ status: 0, status_verbose: 'server error' }) });
+  assert.ok(LOOKUP_FAILED.test(line), 'the neutral line: ' + line);
+  assert.ok(!NOT_FOUND.test(line), 'not a product that does not exist');
+  assert.ok(!WITHOUT_PRODUCT.test(line), 'and not an answer without a product either');
+});
+
+test('a 429 reads as a lookup that did not complete, not as unreachable', async () => {
+  const line = await lookupLine({ ok: false, status: 429, json: async () => ({ error: 'rate limited' }) });
+  assert.ok(LOOKUP_FAILED.test(line), 'the neutral line: ' + line);
+  assert.ok(!/could not be reached/i.test(line), 'and the page does not claim the service was unreachable');
+  assert.ok(!NOT_FOUND.test(line), 'nor that the product does not exist');
+  assert.ok(!WITHOUT_PRODUCT.test(line), 'nor that an answer came back without a product');
+});
+
+test('a 404 with a body that says not found keeps the not-found line', async () => {
+  const line = await lookupLine({ ok: false, status: 404, json: async () => ({ status: 0, status_verbose: 'product not found' }) });
+  assert.ok(NOT_FOUND.test(line), 'not found: ' + line);
+  assert.ok(!LOOKUP_FAILED.test(line), 'and not the neutral line');
+  assert.ok(!WITHOUT_PRODUCT.test(line), 'and not an answer without a product');
+});
+
+test('a 404 whose body will not parse is still a product that does not exist', async () => {
+  const line = await lookupLine({ ok: false, status: 404, json: async () => { throw new SyntaxError('not json'); } });
+  assert.ok(NOT_FOUND.test(line), 'the status decides, not the body: ' + line);
+  assert.ok(!LOOKUP_FAILED.test(line), 'and not the neutral line');
+  assert.ok(!WITHOUT_PRODUCT.test(line), 'and not an answer without a product');
+});
+
+test('a connection failure reads as a lookup that did not complete', async () => {
+  const line = await lookupLine(() => Promise.reject(new Error('offline')));
+  assert.ok(LOOKUP_FAILED.test(line), 'the neutral line: ' + line);
+  assert.ok(!NOT_FOUND.test(line), 'and not a product that does not exist');
+  assert.ok(!WITHOUT_PRODUCT.test(line), 'and not an answer without a product');
+});
+
+test('a product answer with no product on it keeps its own line', async () => {
+  const line = await lookupLine({ ok: true, status: 200, json: async () => ({ status: 1 }) });
+  assert.ok(WITHOUT_PRODUCT.test(line), 'answered without a product: ' + line);
+  assert.ok(!NOT_FOUND.test(line), 'and not a product that does not exist');
+  assert.ok(!LOOKUP_FAILED.test(line), 'nor a lookup that did not complete');
+});
+
+// The not-found answer is decided by the status, so the body is never read. An unread body can
+// keep streaming after the answer is returned, and the deadline that would have ended the wait is
+// cleared by then, so the page cancels it on the way out.
+test('a 404 reads its status, never its body, and cancels the unread body', async () => {
+  let jsonCalls = 0;
+  let cancelled = 0;
+  let signal = null;
+  const p = await open({
+    fetch: (url, init) => {
+      if (RULES_ANSWER(url)) return RULES_ANSWER(url);
+      signal = init && init.signal;
+      return Promise.resolve({
+        ok: false,
+        status: 404,
+        json: async () => { jsonCalls += 1; return { status: 0 }; },
+        body: { cancel: async () => { cancelled += 1; } },
+      });
+    },
+  });
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  await tick();
+  assert.ok(/product not found/i.test(statusLine(p)), 'the 404 still says not found: ' + statusLine(p));
+  assert.equal(jsonCalls, 0, 'and the body was never parsed');
+  assert.equal(cancelled, 1, 'and the unread body was cancelled');
+  assert.ok(signal, 'the request carried a signal');
+  assert.equal(signal.aborted, true, 'and it was aborted on the way out');
+});
+
+// The two cleanups on the 404 path are independent: a body whose cancel throws must not take the
+// abort with it, and the answer is already decided by the status.
+test('a 404 whose body will not cancel still says not found and still aborts the request', async () => {
+  let signal = null;
+  const p = await open({
+    fetch: (url, init) => {
+      if (RULES_ANSWER(url)) return RULES_ANSWER(url);
+      signal = init && init.signal;
+      return Promise.resolve({
+        ok: false,
+        status: 404,
+        json: async () => ({ status: 0 }),
+        body: { cancel: () => { throw new Error('will not cancel'); } },
+      });
+    },
+  });
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  await tick();
+  assert.ok(/product not found/i.test(statusLine(p)), 'the 404 still says not found: ' + statusLine(p));
+  assert.ok(signal, 'the request carried a signal');
+  assert.equal(signal.aborted, true, 'and it was aborted even though the body would not cancel');
 });
