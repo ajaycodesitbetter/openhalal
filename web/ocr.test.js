@@ -519,3 +519,30 @@ test('a cleanup that rejects does not surface as an unhandled rejection', () => 
     process.removeListener('unhandledRejection', onRejection);
   }
 }));
+
+// The last cleanup path: the worker that arrives after the read has returned. Its terminate
+// is cleanup like any other, so a rejection there is caught rather than left for the
+// process to report as an unhandled rejection.
+test('a late worker whose terminate rejects produces no unhandled rejection', () => withBaseUri(async () => {
+  const seen = [];
+  const onRejection = (error) => seen.push(error);
+  process.on('unhandledRejection', onRejection);
+  let release;
+  const late = new Promise((resolve) => { release = resolve; });
+  try {
+    await assert.rejects(() => OCR.recognise({}, {
+      stallMs: 20,
+      steps: {
+        assertAssets: async () => {},
+        prepareImage: async () => ({}),
+        creationCeilingMs: 40,
+        loadTesseract: async () => ({ createWorker: () => late }),
+      },
+    }), /timeout/);
+    release({ recognize: async () => ({ data: {} }), terminate: () => Promise.reject(new Error('late worker already gone')) });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.deepEqual(seen, [], 'the late worker was closed without leaving a rejection behind');
+  } finally {
+    process.removeListener('unhandledRejection', onRejection);
+  }
+}));

@@ -250,6 +250,19 @@
   // keeps saying it is working is not cut off, and one that stops saying anything runs
   // out with everything else. An inner wall clock here fired first at twenty seconds and
   // killed reads that were making progress, which is the bug this shape removes.
+  // Terminating is cleanup, so it never decides the outcome of a read and never leaves a
+  // rejection behind for the process to find later: the call is made, not awaited, and a
+  // rejection is caught. One place, so every path that closes a worker is guarded the same
+  // way - the worker a read still holds, the one an abandonment found, and the one that
+  // arrives after the read has already returned.
+  function closeWorker(worker) {
+    if (!worker || typeof worker.terminate !== 'function') return;
+    try {
+      const closing = worker.terminate();
+      if (closing && typeof closing.catch === 'function') closing.catch(function () {});
+    } catch (_) { /* nothing left to close */ }
+  }
+
   // A worker that becomes ready after the read was abandoned is still terminated, so a
   // failed scan cannot leave one running behind the next attempt. `isAbandoned` is how
   // the caller reports that: it is a question, asked once, when the worker arrives.
@@ -267,7 +280,7 @@
       return create();
     });
     creating.then(function (late) {
-      if (late && (abandoned() || ceilingFired)) late.terminate();
+      if (late && (abandoned() || ceilingFired)) closeWorker(late);
     }, function () {});
     // The ceiling is a policy number, not a behaviour: a test may shorten it to prove the
     // abandonment and termination paths without waiting eight minutes, and every other
@@ -372,15 +385,9 @@
       // ask for it, and a second terminate on a dead worker is a throw at best.
       let terminated = false;
       const stopWorker = function (target) {
-        if (!target || terminated || typeof target.terminate !== 'function') return;
+        if (!target || terminated) return;
         terminated = true;
-        // Terminating is cleanup, so it can never decide the outcome of the read: a
-        // terminate that throws here is a worker that is already gone, and a rejected one
-        // would surface as an unhandled rejection after the caller has moved on.
-        try {
-          const closing = target.terminate();
-          if (closing && typeof closing.catch === 'function') closing.catch(function () {});
-        } catch (_) { /* nothing left to close */ }
+        closeWorker(target);
       };
       control.onAbandon(function () {
         abandoned = true;
@@ -421,13 +428,10 @@
         // An abandoned read does not terminate its own worker: the abandonment already
         // did, and stopWorker makes sure neither path does it twice.
         if (!abandoned) {
-          // Not awaited. A terminate that hangs would swallow a result that has already
+          // Not awaited: a terminate that hangs would swallow a result that has already
           // arrived, and the reader would be told the scan failed when it did not.
           terminated = true;
-          try {
-            const closing = worker.terminate();
-            if (closing && typeof closing.catch === 'function') closing.catch(function () {});
-          } catch (_) { /* nothing left to close */ }
+          closeWorker(worker);
         }
       }
     }, options);
