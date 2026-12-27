@@ -60,6 +60,15 @@
     fr: { haram: 'Haram', doubtful: 'Douteux', no_forbidden: 'Aucun ingrédient interdit trouvé', halal_certified: 'Certifié halal', unknown: 'Inconnu' },
     ar: { haram: 'محرّم', doubtful: 'مشتبه فيه', no_forbidden: 'لم يُعثر على مكوّن محرّم', halal_certified: 'معتمد حلال', unknown: 'غير معروف' },
   };
+  // A photo's text can be misread, so "nothing found" on it means nothing was found in the
+  // words that were read, not in the label. The headline is what people read, so the
+  // headline is where that distinction has to be. Haram and Doubtful are not affected: a
+  // misread word cannot turn a forbidden ingredient into one that is not there.
+  const PHOTO_TITLES = {
+    en: 'Nothing found in the text we could read',
+    fr: 'Rien de trouvé dans le texte que nous avons pu lire',
+    ar: '\u0644\u0645 \u064a\u064f\u0639\u062b\u0631 \u0639\u0644\u0649 \u0634\u064a\u0621 \u0641\u064a \u0627\u0644\u0646\u0635 \u0627\u0644\u0630\u064a \u062a\u0645\u0643\u0651\u0646\u0627 \u0645\u0646 \u0642\u0631\u0627\u0621\u062a\u0647',
+  };
   const SUBS = {
     en: { no_forbidden: 'Not certified: this only means nothing on the list is forbidden or doubtful.', unknown: 'No ingredient list: impossible to check.', halal_certified: 'The product carries a halal certification label.' },
     fr: { no_forbidden: 'Non certifié : rien d’interdit ni de douteux dans la liste, c’est tout.', unknown: 'Pas de liste d’ingrédients : impossible de vérifier.', halal_certified: 'Le produit porte un label de certification halal.' },
@@ -798,6 +807,14 @@
     $('photo-cancel').textContent = uiText('photoCancel', 'Discard the photo text');
   }
 
+  function photoHeadline(verdict) {
+    const L = $('lang').value;
+    // Only a photo's text can be misread, so only there does "nothing found" need saying
+    // more precisely. An edit keeps the text a photo's, so the headline stays as it is.
+    if (draft.photo && verdict === 'no_forbidden') return PHOTO_TITLES[L] || PHOTO_TITLES.en;
+    return TITLES[L][verdict];
+  }
+
   function renderResult() {
     const L = $('lang').value;
     const shown = currentResult();
@@ -823,7 +840,7 @@
       : '';
     $('out').innerHTML =
       (product ? `<p class="product">${esc(product)}</p>` : '') +
-      `<p class="verdict ${r.verdict}">${TITLES[L][r.verdict]}</p>` +
+      `<p class="verdict ${r.verdict}">${esc(photoHeadline(r.verdict))}</p>` +
       warning +
       cut +
       scope +
@@ -1160,7 +1177,9 @@
     resetEditor();
     // A cut list is worse than a doubtful read: the end of it was never seen. Either way
     // the text is under review, and the line says which of the two it is.
-    if (!result.truncated && Number.isFinite(result.confidence) && result.confidence < 60) {
+    // 80 rather than 60: a real label read at 1600 px scored 61 and passed as clean, where a
+    // clean photo scored 93. Warning on more photos is the safe direction.
+    if (!result.truncated && Number.isFinite(result.confidence) && result.confidence < 80) {
       setNotice({ source: 'ocr', key: 'hard' });
     }
     $('ing').focus();

@@ -2679,3 +2679,63 @@ test('a lookup that answers without a product says so', async () => {
   await tick();
   assert.ok(/without a product/i.test(p.$('photo-status').textContent || ''), 'the reader is told why');
 });
+
+// The maintainer's case: a misread photo must not end on "No forbidden ingredient found",
+// because that headline claims the label is clean when all that was checked was the words
+// the page could read. Haram and Doubtful are untouched, and a typed list keeps the usual one.
+test('a photo that finds nothing says so in its own headline', async () => {
+  const fetchImpl = (url) => (String(url).includes('rules.json')
+    ? Promise.resolve({ json: async () => RULES })
+    : Promise.resolve({ json: async () => ({ status: 0 }) }));
+  const ocr = makeOcr('SUGAR, LATIN, Dt,TROSE');
+  ocr.recognise = async () => ({ text: 'SUGAR, LATIN, Dt,TROSE', confidence: 93, truncated: false });
+  const p = await open({ ocr, fetch: fetchImpl });
+  await p.photo();
+  await tick();
+  p.click('photo-check');
+  await tick();
+  await tick();
+  const html = p.$('out').innerHTML;
+  assert.ok(/verdict no_forbidden/.test(html), 'the verdict is that nothing was found');
+  assert.ok(/text we could read/i.test(html), 'and the headline says it is the text that was checked');
+  assert.ok(!/No forbidden ingredient found/.test(html), 'not the flat one');
+
+  // The same words typed rather than read keep the ordinary headline: nobody read them for
+  // the reader, so there is nothing to qualify.
+  const q = await open({ fetch: fetchImpl });
+  q.type('SUGAR, LATIN, Dt,TROSE');
+  await tick();
+  assert.ok(/verdict no_forbidden/.test(q.$('out').innerHTML), 'the typed text finds nothing');
+  assert.ok(/No forbidden ingredient found/.test(q.$('out').innerHTML), 'and keeps the usual headline');
+});
+
+// The hard-to-read line now warns at 80 rather than 60: a real label read at 1600 px scored
+// 61, which passed as clean.
+test('a confidence of 61 now gets the hard-to-read line', async () => {
+  const ocr = makeOcr('SUGAR, GELATIN');
+  ocr.recognise = async () => ({ text: 'SUGAR, GELATIN', confidence: 61, truncated: false });
+  const p = await open({
+    ocr,
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : Promise.resolve({ json: async () => ({ status: 0 }) })),
+  });
+  await p.photo();
+  await tick();
+  assert.ok(/hard to read/i.test(p.$('photo-status').textContent || ''),
+    'the line is on the card at 61');
+
+  // And a clean photo does not get it, so the test is about the threshold rather than about
+  // the line always being there.
+  const clean = makeOcr('SUGAR, GELATIN');
+  clean.recognise = async () => ({ text: 'SUGAR, GELATIN', confidence: 95, truncated: false });
+  const q = await open({
+    ocr: clean,
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : Promise.resolve({ json: async () => ({ status: 0 }) })),
+  });
+  await q.photo();
+  await tick();
+  assert.ok(!/hard to read/i.test(q.$('photo-status').textContent || ''), 'a clean photo does not');
+});
