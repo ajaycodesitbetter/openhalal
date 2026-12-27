@@ -735,6 +735,16 @@
     ar: '\u0643\u0627\u0646\u062a \u0627\u0644\u0635\u0648\u0631\u0629 \u062a\u062d\u062a\u0648\u064a \u0639\u0644\u0649 \u0646\u0635 \u0623\u0637\u0648\u0644 \u0645\u0646 \u0627\u0644\u0645\u062a\u0627\u062d: \u062a\u062d\u0642\u0651\u0642 \u0645\u0646 \u0646\u0647\u0627\u064a\u0629 \u0627\u0644\u0642\u0627\u0626\u0645\u0629.',
   };
   const cutNotice = () => CUT_NOTICE[$('lang').value] || CUT_NOTICE.en;
+  // A link carries the words and not the product: a barcode's labels and tags stay in the tab
+  // that scanned it. So the verdict a link's text produces is a verdict on that text, and the
+  // line sits beside the verdict because that is what it qualifies. It is the page's own fact,
+  // so no fetch and no withheld verdict are involved.
+  const SCOPE_NOTICE = {
+    en: 'This link carries the text alone: the verdict is for the ingredients as written, not for the product\u2019s label and tags.',
+    fr: 'Ce lien ne porte que le texte : le verdict porte sur les ingr\u00e9dients tels qu\u2019\u00e9crits, pas sur l\u2019\u00e9tiquette ni les mentions du produit.',
+    ar: '\u0647\u0630\u0627 \u0627\u0644\u0631\u0627\u0628\u0637 \u064a\u062d\u0645\u0644 \u0627\u0644\u0646\u0635 \u0648\u062d\u062f\u0647: \u0627\u0644\u062d\u0643\u0645 \u0639\u0644\u0649 \u0627\u0644\u0645\u0643\u0648\u0651\u0646\u0627\u062a \u0643\u0645\u0627 \u0643\u064f\u062a\u0628\u062a\u060c \u0644\u0627 \u0639\u0644\u0649 \u0628\u0637\u0627\u0642\u0629 \u0627\u0644\u0645\u0646\u062a\u062c \u0648\u062a\u0635\u0646\u064a\u0641\u0627\u062a\u0647.',
+  };
+  const scopeNotice = () => SCOPE_NOTICE[$('lang').value] || SCOPE_NOTICE.en;
   // Whether the photo this verdict came from was cut, which is a fact about the source,
   // not about the words: an edit keeps the line, and text from anywhere else never
   // inherits it. Cleared when the draft stops being a photo's.
@@ -796,11 +806,21 @@
     const cut = draft.truncated && draft.photo
       ? `<p class="photo-verdict-warning">${esc(cutNotice())}</p>`
       : '';
+    // A link carries words and never a product: the barcode's labels and tags stay in the tab
+    // that scanned it. So a verdict drawn from a link's text is a verdict on the text, and the
+    // page says so beside it. What the line follows is where the text came from, not the link's
+    // format: a link made before this page existed gets it too, a photo link keeps it through
+    // confirmation because confirming does not add a product, and a draft that does hold
+    // product evidence never gets it, because there the claim would be false.
+    const scope = draft.linked && !draft.product
+      ? `<p class="photo-verdict-warning">${esc(scopeNotice())}</p>`
+      : '';
     $('out').innerHTML =
       (product ? `<p class="product">${esc(product)}</p>` : '') +
       `<p class="verdict ${r.verdict}">${TITLES[L][r.verdict]}</p>` +
       warning +
       cut +
+      scope +
       (sub ? `<p class="sub">${sub}</p>` : '') +
       `<ul class="reasons">${r.reasons.map((x) => `<li><span class="tag ${x.level}">${LEVEL[L][x.level]}</span><b>${esc(x.found)}</b>: <bdi lang="${x.explanation[L] ? L : 'en'}">${esc(x.explanation[L] || x.explanation.en)}</bdi></li>`).join('')}</ul>`;
     if (!nameDirty) $('tc-name').value = suggestTestCaseName(draft.text, product || undefined);
@@ -1487,7 +1507,7 @@
       && shared.truncated === (draft.truncated === true)) return;
     // The marker travels on this path too. Without it, a cut-list link followed in the
     // same tab is a link to a page that says nothing about the missing end of the list.
-    adoptText(shared.text, sharedKind(shared), { photo: shared.photo, truncated: shared.truncated === true });
+    adoptText(shared.text, sharedKind(shared), { photo: shared.photo, truncated: shared.truncated === true, linked: true });
   });
 
   // ---------------------------------------------------------------------------
@@ -1520,7 +1540,7 @@
     if (shared && shared.broken) {
       stripHash();
     } else if (shared && shared.text !== null) {
-      adoptText(shared.text, sharedKind(shared), { photo: shared.photo, truncated: shared.truncated === true });
+      adoptText(shared.text, sharedKind(shared), { photo: shared.photo, truncated: shared.truncated === true, linked: true });
     }
   }
   // Whatever the browser restored into the field after all of that is not ours.

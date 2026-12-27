@@ -152,7 +152,7 @@
   }
 
   function createDraft() {
-    return { text: '', kind: 'empty', photo: false, confidence: null, truncated: false, product: null, pending: null, held: [], shown: [], epoch: 0 };
+    return { text: '', kind: 'empty', photo: false, confidence: null, truncated: false, linked: false, product: null, pending: null, held: [], shown: [], epoch: 0 };
   }
 
   // The one transition. Everything else in here is a named way into it.
@@ -181,6 +181,11 @@
     next.truncated = Boolean(next.truncated) && next.photo
       && (next.kind === 'photoPending' || next.kind === 'photoConfirmed' || next.kind === 'shared');
 
+    // A draft's text can arrive from a link, and a link carries words only. That fact has to
+    // outlive a confirmation, because a photo link's confirmed text is still the link's text,
+    // and it stops where the text stops being the link's: a keystroke makes it the reader's own.
+    next.linked = Boolean(next.linked)
+      && (next.kind === 'photoPending' || next.kind === 'photoConfirmed' || next.kind === 'shared');
     // The text awaiting confirmation is held, not just flagged, so any path can
     // compare what it is about to check with what is still waiting.
     next.pending = next.kind === 'photoPending' ? next.text : null;

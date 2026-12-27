@@ -2474,3 +2474,53 @@ test('a same-text link adding the marker does not discard a running lookup', asy
   // so matching the text would pass whether the lookup survived or not.
   assert.ok(/Gummies/.test(p.$('out').innerHTML), 'and the lookup that was running still landed');
 });
+
+// A link carries words and never a product, so a verdict drawn from one is a verdict on the
+// text. The line that says so belongs to that absence, not to who made the link: a link made
+// before this page existed gets it too, and a page that holds product evidence never does.
+test('a link that opens as text says the verdict is scoped to the text', async () => {
+  const fetchImpl = (url) => (String(url).includes('rules.json')
+    ? Promise.resolve({ json: async () => RULES })
+    : Promise.resolve({ json: async () => ({ status: 1, product: {
+      product_name: 'Gummies', ingredients_text: 'sugar, salt',
+      labels_tags: [], additives_tags: [], ingredients_tags: [] } }) }));
+
+  // A link with no photo and no product: text only, whichever version made it.
+  const plain = await open({ hash: '#text=' + encodeURIComponent('sugar, salt'), fetch: fetchImpl });
+  await tick();
+  await tick();
+  assert.ok(plain.state().verdict, 'the link text is checked');
+  assert.ok(/text alone/i.test(plain.$('out').innerHTML), 'and the limit is beside the verdict');
+
+  // A link that says a photo produced the text, on a page with no photo to load: if it draws
+  // a verdict at all, it is a verdict on text, and the line comes with it.
+  const photo = await open({ hash: '#text=' + encodeURIComponent('sugar, salt') + '&photo=1', fetch: fetchImpl });
+  await tick();
+  await tick();
+  if (photo.state().verdict) {
+    assert.ok(/text alone/i.test(photo.$('out').innerHTML), 'a photo link with no photo loaded still says text alone');
+  } else {
+    assert.equal(photo.state().review, true, 'or it is under review, which shows no verdict to qualify');
+    // Confirming does not add a product, so the text is still the link's text.
+    photo.click('photo-check');
+    await tick();
+    await tick();
+    assert.ok(photo.state().verdict, 'the confirmed text is checked');
+    assert.ok(/text alone/i.test(photo.$('out').innerHTML), 'and confirming a photo link keeps the line');
+  }
+
+  // A page holding a barcode answer has the labels and tags, so the claim would be false there.
+  const barcode = await open({ fetch: fetchImpl });
+  barcode.$('ean').value = '3017620422003';
+  barcode.click('go');
+  await tick();
+  await tick();
+  assert.ok(/Gummies/.test(barcode.$('out').innerHTML), 'the barcode answer landed');
+  assert.ok(!/text alone/i.test(barcode.$('out').innerHTML), 'and the page with product evidence claims nothing');
+
+  // The claim is about the link's text: text the reader writes here is their own.
+  plain.type('sugar, salt, pork gelatin');
+  await tick();
+  assert.ok(plain.state().verdict, 'the edited text is checked');
+  assert.ok(!/text alone/i.test(plain.$('out').innerHTML), 'and the link line goes with the link text');
+});
