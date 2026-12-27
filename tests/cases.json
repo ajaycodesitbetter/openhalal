@@ -9691,5 +9691,25 @@
   "name": "RO wine vinegar",
   "ingredients": "castraveți, apă, oțet de vin, sare",
   "expect": "no_forbidden"
+ },
+ {
+  "name": "IT da bere is to drink, not beer",
+  "ingredients": "yogurt da bere: latte, zucchero, fragole",
+  "expect": "no_forbidden"
+ },
+ {
+  "name": "IT di bere is to drink, not beer",
+  "ingredients": "agitare prima di bere. acqua, zucchero",
+  "expect": "no_forbidden"
+ },
+ {
+  "name": "EN bere barley is not beer",
+  "ingredients": "bere barley flour, water",
+  "expect": "no_forbidden"
+ },
+ {
+  "name": "RO drojdie de bere is brewers yeast",
+  "ingredients": "drojdie de bere",
+  "expect": "no_forbidden"
  }
 ]
