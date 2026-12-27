@@ -316,12 +316,24 @@
     // after the read gave up is the case that matters, and it is a megabyte of wasm left
     // running on someone's phone if nobody says so.
     const abandoners = [];
+    // The short deadline is a recognition deadline, so the logger arms it only while
+    // recognition is the phase that is running. Pinned Tesseract v7 reports
+    // "loading language traineddata progress=0" before the fetch and the next advancement
+    // only once the whole file has been read, so a startup message does not mean the
+    // download is alive, and treating it as progress cuts off a working transfer. A
+    // message that arrives after the read has settled is ignored outright rather than
+    // queued, so nothing that lands late can re-arm a deadline nobody is waiting on.
+    let recognising = false;
+    let settled = false;
     const control = {
       progress: progress,
-      arm: function () { stall.arm(); },
+      arm: function () { if (recognising && !settled) stall.arm(); },
       onAbandon: function (fn) { abandoners.push(fn); },
-      // Suspends the deadline for a phase the ceiling owns instead.
+      // The phase the ceiling owns: the short timer stops and stays stopped.
       hold: function () { stall.stop(); },
+      // Recognition is starting, and the first phase of it is bounded like the rest.
+      beginRecognition: function () { recognising = true; stall.arm(); },
+      endRecognition: function () { recognising = false; },
     };
     // Armed before the first step: a start that never reports progress has to run out.
     stall.arm();
@@ -331,11 +343,13 @@
     try {
       return await Promise.race([work, stall.promise]);
     } catch (error) {
+      settled = true;
       abandoners.forEach(function (fn) {
         try { fn(); } catch (_) { /* an abandoner that throws cannot mask the failure */ }
       });
       throw error;
     } finally {
+      settled = true;
       stall.stop();
     }
   }
@@ -354,9 +368,17 @@
       // and builds a worker for a caller that has already gone.
       let abandoned = false;
       let created = null;
+      // Cleanup runs once, whichever path reaches it: the abandonment and the finally both
+      // ask for it, and a second terminate on a dead worker is a throw at best.
+      let terminated = false;
+      const stopWorker = function (target) {
+        if (!target || terminated || typeof target.terminate !== 'function') return;
+        terminated = true;
+        target.terminate();
+      };
       control.onAbandon(function () {
         abandoned = true;
-        if (created && typeof created.terminate === 'function') created.terminate();
+        stopWorker(created);
       });
       await (injected.assertAssets || assertAssets)(control);
       const Tesseract = await (injected.loadTesseract || loadTesseract)(control);
@@ -380,16 +402,22 @@
           },
         });
       }, function () { return abandoned; }, injected.creationCeilingMs);
-      if (!worker) throw new Error('abandoned');
+      // A worker that arrives for a read that has given up never starts recognising: it
+      // is terminated by the abandonment, and recognising on it would be work for nobody.
+      if (!worker || abandoned) throw new Error('abandoned');
       created = worker;
-      control.arm();
+      control.beginRecognition();
       try {
         const result = await worker.recognize(image);
         return toResult((result && result.data) || {});
       } finally {
+        control.endRecognition();
         // An abandoned read does not terminate its own worker: the abandonment already
-        // did, and a second terminate on a dead worker is a throw at best.
-        if (!abandoned) await worker.terminate();
+        // did, and stopWorker makes sure neither path does it twice.
+        if (!abandoned) {
+          terminated = true;
+          await worker.terminate();
+        }
       }
     }, options);
   }

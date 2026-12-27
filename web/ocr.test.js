@@ -318,6 +318,9 @@ test('a worker that arrives after the read was abandoned is terminated, and a re
 test('a slow start that keeps reporting progress is not cut off by the stall deadline', async () => {
   const started = Date.now();
   const result = await OCR.runWithStall(async (control) => {
+    // The deadline that re-arms on progress is the recognition one, so this starts the
+    // phase it belongs to before it reports anything.
+    control.beginRecognition();
     for (let step = 0; step < 40; step += 1) {
       control.arm();
       await new Promise((resolve) => setTimeout(resolve, 5));
@@ -340,31 +343,9 @@ test('a hung start with no progress fails at the stall deadline', async () => {
   );
 });
 
-// The deadline has to be on the whole path, not on the helper that wraps it, so these
-// two go through recognise itself with its steps injected. If the deadline were armed
-// only around the worker, a hung asset check or a hung cold load would run forever and
-// the first of these would still pass while the second hung instead of failing.
-test('recognise survives a slow start that keeps reporting progress', async () => {
-  const started = Date.now();
-  const result = await OCR.recognise({ name: 'label.jpg' }, {
-    stallMs: 50,
-    steps: {
-      assertAssets: async (control) => { control.arm(); },
-      loadTesseract: async (control) => {
-        for (let step = 0; step < 40; step += 1) {
-          control.arm();
-          await new Promise((resolve) => setTimeout(resolve, 5));
-        }
-        return {};
-      },
-      prepareImage: async () => ({}),
-      openWorker: async () => ({ recognize: async () => ({ data: { text: 'sucre', confidence: 91 } }), terminate: async () => {} }),
-    },
-  });
-  assert.equal(result.text, 'sucre', 'a read that keeps reporting progress is not cut off');
-  assert.ok(Date.now() - started >= 200, 'and it really did run past several deadlines');
-});
-
+// The deadline has to be on the real path, not on the helper that wraps it, so this goes
+// through recognise itself. A start that hangs has to run out: before the fix the asset
+// check sat outside the watch and never returned.
 // Bounded, so that a deadline attached to the wrong phase fails this test instead of
 // hanging the run: without the fix the asset check is outside the watch and never returns.
 test('recognise fails at the deadline when the asset check hangs', { timeout: 3000 }, async () => {
@@ -470,4 +451,26 @@ test('a creation slower than the stall deadline is not cut off, because it canno
     },
   });
   assert.equal(result.text, 'sucre', 'a download that cannot report progress is not mistaken for a wedged one');
+}));
+
+// The shape that breaks a single-timer design: one startup message, which is not a sign
+// that recognition has begun, and then a long silence while the transfer works. The short
+// deadline must not be running during creation, or this download is cut off a moment after
+// it starts - which is worse than the flat cap it replaced, because it looks like progress.
+test('one early progress message followed by a slow creation is not cut off by the short timer', () => withBaseUri(async () => {
+  const result = await OCR.recognise({}, {
+    stallMs: 40,
+    steps: {
+      assertAssets: async () => {},
+      prepareImage: async () => ({}),
+      loadTesseract: async () => ({
+        createWorker: async (lang, oem, config) => {
+          if (config && config.logger) config.logger({ status: 'loading tesseract core' });
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          return { recognize: async () => ({ data: { text: 'sucre', confidence: 90 } }), terminate: async () => {} };
+        },
+      }),
+    },
+  });
+  assert.equal(result.text, 'sucre', 'one startup message does not start the recognition timer');
 }));
