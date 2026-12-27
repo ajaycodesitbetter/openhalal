@@ -2371,3 +2371,48 @@ test('a section link keeps a failed photo guidance', async () => {
   await tick();
   assert.equal(p.$('photo-status').textContent, said, 'and a section link does not take the guidance with it');
 });
+
+// The code in the field may never have been submitted, so the line must not say Check will
+// look it up again - only that it will look up what is there.
+test('a failure does not say Check will look a never-submitted code up again', async () => {
+  let release = null;
+  const pending = new Promise((resolve) => { release = resolve; });
+  const p = await open({
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : pending),
+  });
+  p.type('water, sugar, salt');
+  await tick();
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  p.$('ean').value = '5449000000996';
+  release({ json: async () => ({ status: 0 }) });
+  await tick();
+  await tick();
+  const line = p.$('photo-status').textContent || '';
+  assert.ok(/look up the code in the field/i.test(line), 'it names the field, not a repeat: ' + line);
+  assert.ok(!/again/i.test(line), 'and never claims a code was looked up before');
+});
+
+// A review can have been created by a link in the first place, so being pending does not mean
+// the page decoded this text itself: a marker saying the list was cut is added, never taken
+// away, and the review stays open.
+test('a same-text link adds a cut marker to a review without confirming it', async () => {
+  const ocr = makeOcr('sugar, salt');
+  ocr.recognise = async () => ({ text: 'sugar, salt', confidence: 90, truncated: false });
+  const p = await open({ ocr });
+  await p.photo();
+  await tick();
+  assert.equal(p.state().review, true, 'the photo text is under review');
+  assert.ok(!/check the end of the list/i.test(p.$('photo-warning').textContent || ''),
+    'and the page own reading was not cut');
+
+  p.win.location.hash = '#text=' + encodeURIComponent('sugar, salt') + '&photo=1&cut=1';
+  fire(p.win, 'hashchange');
+  await tick();
+  assert.equal(p.state().review, true, 'the review is still open');
+  assert.ok(/check the end of the list/i.test(p.$('photo-warning').textContent || ''),
+    'and the marker it brought is on the card');
+});

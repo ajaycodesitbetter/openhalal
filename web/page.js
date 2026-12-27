@@ -142,8 +142,8 @@
     "lookingUp": "Recherche du code-barres…",
     "notFound": "Produit introuvable dans Open Food Facts. Le champ est vide : appuyez sur Vérifier pour vérifier les ingrédients.",
     "unavailable": "Impossible de joindre Open Food Facts. Le champ est vide : appuyez sur Vérifier pour vérifier les ingrédients.",
-    "notFoundKept": "Produit introuvable dans Open Food Facts. Vérifier relancera cette recherche : videz le champ pour vérifier plutôt les ingrédients.",
-    "unavailableKept": "Impossible de joindre Open Food Facts. Vérifier relancera cette recherche : videz le champ pour vérifier plutôt les ingrédients.",
+    "notFoundKept": "Produit introuvable dans Open Food Facts. Vérifier recherche le code du champ : videz-le pour vérifier plutôt les ingrédients.",
+    "unavailableKept": "Impossible de joindre Open Food Facts. Vérifier recherche le code du champ : videz-le pour vérifier plutôt les ingrédients.",
     "rulesFailed": "Les règles n’ont pas pu être chargées : rien ne peut être vérifié. Rechargez la page pour réessayer."
   },
   "ar": {
@@ -192,8 +192,8 @@
     "lookingUp": "جارٍ البحث عن الرمز الشريطي…",
     "notFound": "لم يُعثر على المنتج في Open Food Facts. الحقل فارغ: اضغط على تحقّق للتحقّق من المكوّنات.",
     "unavailable": "تعذّر الاتصال بخدمة Open Food Facts. الحقل فارغ: اضغط على تحقّق للتحقّق من المكوّنات.",
-    "notFoundKept": "لم يُعثر على المنتج في Open Food Facts. سيُعيد تحقّق البحث عن هذا الرمز: أفرغ الحقل لتتحقّق من المكوّنات بدلاً من ذلك.",
-    "unavailableKept": "تعذّر الاتصال بخدمة Open Food Facts. سيُعيد تحقّق البحث عن هذا الرمز: أفرغ الحقل لتتحقّق من المكوّنات بدلاً من ذلك.",
+    "notFoundKept": "لم يُعثر على المنتج في Open Food Facts. يبحث تحقّق عن الرمز الموجود في الحقل: أفرغه لتتحقّق من المكوّنات بدلاً من ذلك.",
+    "unavailableKept": "تعذّر الاتصال بخدمة Open Food Facts. يبحث تحقّق عن الرمز الموجود في الحقل: أفرغه لتتحقّق من المكوّنات بدلاً من ذلك.",
     "rulesFailed": "تعذّر تحميل القواعد، فلا يمكن التحقّق من أي شيء. أعد تحميل الصفحة للمحاولة مرة أخرى."
   }
 };
@@ -1196,7 +1196,7 @@
         setNotice({ source: 'scan', key: empty ? 'notFound' : 'notFoundKept',
           fallback: empty
             ? 'Product not found on Open Food Facts. The field is clear: press Check to check the ingredients instead.'
-            : 'Product not found on Open Food Facts. Check will look this code up again: clear the field to check the ingredients instead.',
+            : 'Product not found on Open Food Facts. Check will look up the code in the field: clear it to check the ingredients instead.',
           kind: 'err' });
         return;
       }
@@ -1220,7 +1220,7 @@
       setNotice({ source: 'scan', key: empty ? 'unavailable' : 'unavailableKept',
         fallback: empty
           ? 'Open Food Facts could not be reached. The field is clear: press Check to check the ingredients instead.'
-          : 'Open Food Facts could not be reached. Check will look this code up again: clear the field to check the ingredients instead.',
+          : 'Open Food Facts could not be reached. Check will look up the code in the field: clear it to check the ingredients instead.',
         kind: 'err' });
     }
   }
@@ -1451,6 +1451,12 @@
     // bar before anyone has read it. Any other link replaces the draft outright,
     // which takes the unconfirmed text with it.
     if (draft.kind === 'photoPending' && shared.text === draft.text) {
+      // A link cannot confirm a review it did not make, but it can add what it knows about
+      // the reading. A review can also have been created by a link in the first place, so
+      // being pending does not mean the page decoded this text itself: a marker saying the
+      // list was cut is a warning, and dropping it is the wrong way round. It is only ever
+      // added here, never taken away, and the review stays open either way.
+      if (shared.truncated && !draft.truncated) commit({ truncated: true });
       renderHash();
       return;
     }
