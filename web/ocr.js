@@ -58,6 +58,10 @@
   const MAX_FILE_BYTES = 40 * 1024 * 1024;
   const LOAD_TIMEOUT_MS = 20000;
   const RECOGNISE_TIMEOUT_MS = 60000;
+  // The recogniser reports progress as it works, so the deadline that matters is time
+  // without progress rather than a wall clock: a slow phone that is still reading is not
+  // cut off, and a worker that has stopped saying anything is.
+  const STALL_TIMEOUT_MS = 20000;
   const ENCODE_TIMEOUT_MS = 15000;
 
   // Words the demo shows. They live here rather than in index.html because
@@ -244,6 +248,21 @@
     return withTimeout(creating, timeoutMs, function () { abandoned = true; });
   }
 
+  // A promise that rejects when `ms` passes without a re-arm. The caller arms it, and
+  // re-arms it on every sign of progress.
+  function stallWatch(ms) {
+    let timer = null;
+    const watch = { promise: null, arm: null, stop: null };
+    watch.promise = new Promise(function (resolve, reject) {
+      watch.arm = function () {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(function () { reject(new Error('timeout')); }, ms);
+      };
+      watch.stop = function () { if (timer) clearTimeout(timer); };
+    });
+    return watch;
+  }
+
   function withTimeout(promise, ms, onAbandon) {
     let timer;
     const timeout = new Promise(function (resolve, reject) {
@@ -260,6 +279,8 @@
   async function recognise(file, options) {
     const settings = options || {};
     const progress = settings.onProgress || function () {};
+    // Armed once the worker exists; before that the load timeout is the deadline.
+    let armStall = function () {};
     await assertAssets();
     const Tesseract = await loadTesseract();
     const image = await prepareImage(file);
@@ -272,12 +293,19 @@
         workerBlobURL: false,
         cachePath: ASSETS.cache,
         logger: function (message) {
-          if (message && message.status === 'recognizing text') progress('reading');
+          if (message && message.status === 'recognizing text') {
+            progress('reading');
+            armStall();
+          }
         },
       });
     }, LOAD_TIMEOUT_MS);
     try {
-      const result = await withTimeout(worker.recognize(image), RECOGNISE_TIMEOUT_MS);
+      const stall = stallWatch(STALL_TIMEOUT_MS);
+      armStall = stall.arm;
+      stall.arm();
+      const result = await Promise.race([worker.recognize(image), stall.promise])
+        .finally(function () { stall.stop(); });
       return toResult((result && result.data) || {});
     } finally {
       await worker.terminate();
@@ -291,6 +319,8 @@
     MAX_SIDE: MAX_SIDE,
     MAX_TEXT_LENGTH: MAX_TEXT_LENGTH,
     DECODE_TIMEOUT_MS: DECODE_TIMEOUT_MS,
+    STALL_TIMEOUT_MS: STALL_TIMEOUT_MS,
+    stallWatch: stallWatch,
     copy: copy,
     encodeCanvas: encodeCanvas,
     prepareImage: prepareImage,

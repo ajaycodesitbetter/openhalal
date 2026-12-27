@@ -708,6 +708,18 @@
     return { r: oh.check(draft.text), product: null };
   }
 
+  // The cut-list line belongs to the verdict, not to the request: the reader confirmed
+  // the words, and the end of the list may hold the forbidden one, so it stays next to
+  // the verdict it qualifies. The three interface languages the page offers.
+  const CUT_NOTICE = {
+    en: 'The photo had more text than fits: check the end of the list.',
+    fr: 'La photo contenait plus de texte que la place disponible : v\u00e9rifiez la fin de la liste.',
+    ar: '\u0643\u0627\u0646\u062a \u0627\u0644\u0635\u0648\u0631\u0629 \u062a\u062d\u062a\u0648\u064a \u0639\u0644\u0649 \u0646\u0635 \u0623\u0637\u0648\u0644 \u0645\u0646 \u0627\u0644\u0645\u062a\u0627\u062d: \u062a\u062d\u0642\u0651\u0642 \u0645\u0646 \u0646\u0647\u0627\u064a\u0629 \u0627\u0644\u0642\u0627\u0626\u0645\u0629.',
+  };
+  const cutNotice = () => CUT_NOTICE[$('lang').value] || CUT_NOTICE.en;
+  // The text that was cut, so the line can follow that text and no other.
+  let truncatedText = null;
+
   function renderNotice() {
     const el = $('photo-status');
     let message = '';
@@ -750,10 +762,14 @@
     const { r, product } = shown;
     const sub = SUBS[L][r.verdict] || '';
     const warning = draft.photo ? `<p class="photo-verdict-warning">${esc(photoWarning())}</p>` : '';
+    const cut = truncatedText && draft.text === truncatedText
+      ? `<p class="photo-verdict-warning">${esc(cutNotice())}</p>`
+      : '';
     $('out').innerHTML =
       (product ? `<p class="product">${esc(product)}</p>` : '') +
       `<p class="verdict ${r.verdict}">${TITLES[L][r.verdict]}</p>` +
       warning +
+      cut +
       (sub ? `<p class="sub">${sub}</p>` : '') +
       `<ul class="reasons">${r.reasons.map((x) => `<li><span class="tag ${x.level}">${LEVEL[L][x.level]}</span><b>${esc(x.found)}</b>: <bdi lang="${x.explanation[L] ? L : 'en'}">${esc(x.explanation[L] || x.explanation.en)}</bdi></li>`).join('')}</ul>`;
     if (!nameDirty) $('tc-name').value = suggestTestCaseName(draft.text, product || undefined);
@@ -1026,7 +1042,7 @@
     // A cut list is worse than a doubtful read: the end of it was never seen. Either way
     // the text is under review, and the line says which of the two it is.
     if (result.truncated) {
-      setNotice({ source: 'ui', key: 'photoTruncated', fallback: 'The photo had more text than fits: check the end of the list.' });
+      truncatedText = result.text;
     } else if (Number.isFinite(result.confidence) && result.confidence < 60) {
       setNotice({ source: 'ocr', key: 'hard' });
     }

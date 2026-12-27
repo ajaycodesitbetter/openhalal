@@ -1616,6 +1616,31 @@ test('a failed lookup leaves no notice behind when the reader goes back to a bar
   assert.equal(p.$('photo-status').textContent, '', 'and it is gone once the reader has left');
 });
 
+// The cut-list line belongs to the verdict: it survives the confirmation that ends the
+// request, and it speaks the interface's language.
+test('the cut-list notice stays next to the verdict after confirming, in the page language', async () => {
+  const ocr = makeOcr('sucre, gelatine de porc, arome');
+  ocr.recognise = async () => ({ text: 'sucre, gelatine de porc, arome', confidence: 90, truncated: true });
+  const p = await open({ ocr });
+
+  await p.photo();
+  assert.equal(p.state().review, true, 'the cut text is in review');
+  assert.ok(!/check the end of the list/i.test(p.$('out').innerHTML || ''), 'no verdict yet, so no line');
+
+  p.click('photo-check');
+  await tick();
+  assert.ok(p.state().verdict, 'the confirmed text is checked');
+  assert.ok(/check the end of the list/i.test(p.$('out').innerHTML || ''),
+    'the cut-list line is next to the verdict after confirming');
+
+  const lang = p.$('lang');
+  lang.value = 'fr';
+  fire(lang, 'change');
+  await tick();
+  assert.ok(/v\u00e9rifiez la fin de la liste/i.test(p.$('out').innerHTML || ''),
+    'and it is in the interface language');
+});
+
 // The name field belongs to the panel: once the panel is gone, an edited name is not
 // still "dirty", so the next product gets its suggestion instead of a blank field.
 test('a name typed before the box was cleared does not blank the next product name', async () => {

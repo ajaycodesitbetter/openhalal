@@ -285,3 +285,24 @@ test('a worker that arrives after the timeout is terminated, and a retry gets it
 
   await assert.rejects(() => OCR.openWorker(() => Promise.reject(new Error('boom')), 1000), /boom/);
 });
+
+// A read that keeps reporting progress is not cut off by the stall deadline: the deadline
+// is time without progress, not a wall clock.
+test('a read that keeps reporting progress is not cut off by the stall deadline', async () => {
+  const watch = OCR.stallWatch(60);
+  const timer = setInterval(watch.arm, 15);
+  watch.arm();
+  const finished = new Promise((resolve) => setTimeout(() => resolve('done'), 220));
+  const winner = await Promise.race([finished, watch.promise.then(() => 'stalled', () => 'stalled')]);
+  clearInterval(timer);
+  watch.stop();
+  assert.equal(winner, 'done', 'the read is still going after several deadlines of progress');
+});
+
+// A read that stops reporting progress fails at the deadline, so a wedged worker does
+// not hold the queue.
+test('a read that stops reporting progress fails at the stall deadline', async () => {
+  const watch = OCR.stallWatch(30);
+  watch.arm();
+  await assert.rejects(watch.promise, /timeout/);
+});
