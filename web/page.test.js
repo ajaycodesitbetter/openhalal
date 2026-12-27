@@ -2124,13 +2124,14 @@ test('Check with an empty barcode does not confirm a photo under review', async 
   await tick();
   await tick();
   assert.equal(p.state().review, true, 'the photo text is under review');
-  const before = p.state().calls;
+  const before = p.state().checks;
 
   p.$('ean').value = '';
   p.click('go');
   await tick();
   assert.equal(p.state().review, true, 'the review is still open');
-  assert.equal(p.state().calls, before, 'and nothing was checked');
+  assert.equal(p.state().verdict, null, 'and no verdict is drawn for text nobody has confirmed');
+  assert.equal(p.state().checks, before, 'and the checker is not called');
 });
 
 // The cut-list marker belongs to the reading, so it travels the way photo=1 does: a link
