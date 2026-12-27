@@ -1434,9 +1434,15 @@
     }
     // Only a shared draft can be left alone by a fragment: a barcode draft with
     // the same text is still a barcode draft with a product behind it, and a fresh
-    // load of the same link would not have one.
-    if (draft.kind === 'shared' && shared.text === draft.text && shared.photo === draft.photo) return;
-    adoptText(shared.text, sharedKind(shared), { photo: shared.photo });
+    // load of the same link would not have one. The cut marker counts as part of the
+    // link, because it decides whether a warning is on screen: a fragment that differs
+    // only in cut is a different page, and leaving the draft alone would keep a warning
+    // the reader did not ask for or lose one they did.
+    if (draft.kind === 'shared' && shared.text === draft.text && shared.photo === draft.photo
+      && shared.truncated === (draft.truncated === true)) return;
+    // The marker travels on this path too. Without it, a cut-list link followed in the
+    // same tab is a link to a page that says nothing about the missing end of the list.
+    adoptText(shared.text, sharedKind(shared), { photo: shared.photo, truncated: shared.truncated === true });
   });
 
   // ---------------------------------------------------------------------------

@@ -351,7 +351,11 @@
     // review would drop the tags that make a haram product haram.
     const barcode = kind === 'barcode';
     if (!barcode && remembers(state, value, { exactOnly: example, box: true })) {
-      return commit(state, { text: value, kind: 'photoPending', photo: true });
+      // The link's cut marker arrives with the text it describes, and the warning is about
+      // the reading rather than about who confirmed it, so a review that starts here still
+      // knows the end of the list was never seen.
+      return commit(state, { text: value, kind: 'photoPending', photo: true,
+        truncated: Boolean(extra && extra.truncated === true) });
     }
     // A review can end by being replaced rather than discarded, and the transition
     // remembers what it held without this path having to say so.

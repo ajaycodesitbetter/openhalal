@@ -2124,13 +2124,14 @@ test('Check with an empty barcode does not confirm a photo under review', async 
   await tick();
   await tick();
   assert.equal(p.state().review, true, 'the photo text is under review');
-  const before = p.state().calls;
+  const before = p.state().checks;
 
   p.$('ean').value = '';
   p.click('go');
   await tick();
   assert.equal(p.state().review, true, 'the review is still open');
-  assert.equal(p.state().calls, before, 'and nothing was checked');
+  assert.equal(p.state().verdict, null, 'and no verdict is drawn for text nobody has confirmed');
+  assert.equal(p.state().checks, before, 'and the checker is not called');
 });
 
 // The cut-list marker belongs to the reading, so it travels the way photo=1 does: a link
@@ -2227,3 +2228,49 @@ test('a failure clears only the code that was submitted, not one typed since', a
   await tick();
   assert.equal(p.$('ean').value, '5000159484695', 'the code typed since the lookup is still there');
 });
+
+// The marker travels on the in-page path too: a cut-list link followed inside the same tab
+// is the same link a fresh tab opens, and it must say the same thing.
+test('a cut-list link followed in the same tab keeps the line', async () => {
+  const fetchImpl = (url) => (String(url).includes('rules.json')
+    ? Promise.resolve({ json: async () => RULES })
+    : Promise.resolve({ json: async () => ({ status: 0 }) }));
+  const text = 'sucre, gelatine de porc';
+  const p = await open({ hash: '#text=' + encodeURIComponent(text), fetch: fetchImpl });
+  await tick();
+  const before = (p.$('out').innerHTML || '') + (p.$('photo-warning').textContent || '');
+  assert.ok(!/check the end of the list/i.test(before), 'no cut line without the marker');
+
+  p.win.location.hash = '#text=' + encodeURIComponent(text) + '&photo=1&cut=1';
+  fire(p.win, 'hashchange');
+  await tick();
+  await tick();
+  const after = (p.$('out').innerHTML || '') + (p.$('photo-warning').textContent || '');
+  assert.ok(/check the end of the list/i.test(after), 'and the marker brings the line with the text: ' + p.state().hash);
+});
+
+// A link that brings back text this session already held as a photo's goes into review, and
+// the review keeps the marker: the warning is about the reading, not about the confirmation.
+test('a remembered photo text keeps the cut marker when a link brings it back', async () => {
+  const reading = 'sucre, gelatine de porc';
+  const ocr = makeOcr(reading);
+  ocr.recognise = async () => ({ text: reading, confidence: 90, truncated: true });
+  const fetchImpl = (url) => (String(url).includes('rules.json')
+    ? Promise.resolve({ json: async () => RULES })
+    : Promise.resolve({ json: async () => ({ status: 0 }) }));
+
+  const p = await open({ ocr, fetch: fetchImpl });
+  await p.photo();
+  p.click('photo-cancel');
+  await tick();
+  assert.equal(p.state().review, false, 'the photo text was discarded');
+
+  p.win.location.hash = '#text=' + encodeURIComponent(reading) + '&photo=1&cut=1';
+  fire(p.win, 'hashchange');
+  await tick();
+  await tick();
+  assert.equal(p.state().review, true, 'the remembered text goes back into review');
+  assert.ok(/check the end of the list/i.test(p.$('photo-warning').textContent || ''),
+    'and the review card carries the cut line');
+});
+
