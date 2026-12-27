@@ -374,7 +374,13 @@
       const stopWorker = function (target) {
         if (!target || terminated || typeof target.terminate !== 'function') return;
         terminated = true;
-        target.terminate();
+        // Terminating is cleanup, so it can never decide the outcome of the read: a
+        // terminate that throws here is a worker that is already gone, and a rejected one
+        // would surface as an unhandled rejection after the caller has moved on.
+        try {
+          const closing = target.terminate();
+          if (closing && typeof closing.catch === 'function') closing.catch(function () {});
+        } catch (_) { /* nothing left to close */ }
       };
       control.onAbandon(function () {
         abandoned = true;
@@ -415,8 +421,13 @@
         // An abandoned read does not terminate its own worker: the abandonment already
         // did, and stopWorker makes sure neither path does it twice.
         if (!abandoned) {
+          // Not awaited. A terminate that hangs would swallow a result that has already
+          // arrived, and the reader would be told the scan failed when it did not.
           terminated = true;
-          await worker.terminate();
+          try {
+            const closing = worker.terminate();
+            if (closing && typeof closing.catch === 'function') closing.catch(function () {});
+          } catch (_) { /* nothing left to close */ }
         }
       }
     }, options);

@@ -474,3 +474,48 @@ test('one early progress message followed by a slow creation is not cut off by t
   });
   assert.equal(result.text, 'sucre', 'one startup message does not start the recognition timer');
 }));
+
+// Cleanup is cleanup: it cannot decide the outcome of a read that already succeeded, and it
+// cannot leave a rejection behind for the process to find later.
+test('a cleanup that hangs does not swallow a good result', { timeout: 5000 }, () => withBaseUri(async () => {
+  const result = await OCR.recognise({}, {
+    stallMs: 2000,
+    steps: {
+      assertAssets: async () => {},
+      prepareImage: async () => ({}),
+      loadTesseract: async () => ({
+        createWorker: async () => ({
+          recognize: async () => ({ data: { text: 'sucre', confidence: 90 } }),
+          terminate: () => new Promise(() => {}),
+        }),
+      }),
+    },
+  });
+  assert.equal(result.text, 'sucre', 'the result arrived, so the read returns it');
+}));
+
+test('a cleanup that rejects does not surface as an unhandled rejection', () => withBaseUri(async () => {
+  const seen = [];
+  const onRejection = (error) => seen.push(error);
+  process.on('unhandledRejection', onRejection);
+  try {
+    const result = await OCR.recognise({}, {
+      stallMs: 2000,
+      steps: {
+        assertAssets: async () => {},
+        prepareImage: async () => ({}),
+        loadTesseract: async () => ({
+          createWorker: async () => ({
+            recognize: async () => ({ data: { text: 'sucre', confidence: 90 } }),
+            terminate: () => Promise.reject(new Error('worker already gone')),
+          }),
+        }),
+      },
+    });
+    assert.equal(result.text, 'sucre');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.deepEqual(seen, [], 'a rejected terminate is caught, not left to the process');
+  } finally {
+    process.removeListener('unhandledRejection', onRejection);
+  }
+}));
