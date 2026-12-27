@@ -276,40 +276,54 @@
 
   // One worker per photo, terminated afterwards: the core is a few megabytes of
   // WebAssembly and a phone should not hold two of them.
-  async function recognise(file, options) {
+  // The whole path from request to result, under one deadline: the asset check, the cold
+  // worker and the recognition are all inside it, because the cold load is the slow part
+  // on a phone. The deadline is time without progress, re-armed by every message the
+  // recogniser sends, so a slow start that is working is not cut off and a hung one is.
+  async function runWithStall(steps, options) {
     const settings = options || {};
     const progress = settings.onProgress || function () {};
-    // Armed once the worker exists; before that the load timeout is the deadline.
-    let armStall = function () {};
-    await assertAssets();
-    const Tesseract = await loadTesseract();
-    const image = await prepareImage(file);
-    const worker = await openWorker(function () {
-      return Tesseract.createWorker(ASSETS.language, 1, {
-        workerPath: absolute(ASSETS.worker),
-        corePath: absolute(ASSETS.core),
-        langPath: absolute(ASSETS.lang),
-        gzip: ASSETS.gzip,
-        workerBlobURL: false,
-        cachePath: ASSETS.cache,
-        logger: function (message) {
-          if (message && message.status === 'recognizing text') {
-            progress('reading');
-            armStall();
-          }
-        },
-      });
-    }, LOAD_TIMEOUT_MS);
+    const stall = stallWatch(settings.stallMs || STALL_TIMEOUT_MS);
+    const control = { progress: progress, arm: function () { stall.arm(); } };
+    // Armed before the first step: a start that never reports progress has to run out.
+    stall.arm();
+    const work = Promise.resolve().then(function () { return steps(control); });
+    // The losing side of the race is abandoned, not awaited; its rejection is its own.
+    work.catch(function () {});
     try {
-      const stall = stallWatch(STALL_TIMEOUT_MS);
-      armStall = stall.arm;
-      stall.arm();
-      const result = await Promise.race([worker.recognize(image), stall.promise])
-        .finally(function () { stall.stop(); });
-      return toResult((result && result.data) || {});
+      return await Promise.race([work, stall.promise]);
     } finally {
-      await worker.terminate();
+      stall.stop();
     }
+  }
+
+  async function recognise(file, options) {
+    return runWithStall(async function (control) {
+      await assertAssets();
+      const Tesseract = await loadTesseract();
+      const image = await prepareImage(file);
+      const worker = await openWorker(function () {
+        return Tesseract.createWorker(ASSETS.language, 1, {
+          workerPath: absolute(ASSETS.worker),
+          corePath: absolute(ASSETS.core),
+          langPath: absolute(ASSETS.lang),
+          gzip: ASSETS.gzip,
+          workerBlobURL: false,
+          cachePath: ASSETS.cache,
+          logger: function (message) {
+            if (!message) return;
+            if (message.status === 'recognizing text') control.progress('reading');
+            control.arm();
+          },
+        });
+      }, STALL_TIMEOUT_MS);
+      try {
+        const result = await worker.recognize(image);
+        return toResult((result && result.data) || {});
+      } finally {
+        await worker.terminate();
+      }
+    }, options);
   }
 
   return {
@@ -321,6 +335,7 @@
     DECODE_TIMEOUT_MS: DECODE_TIMEOUT_MS,
     STALL_TIMEOUT_MS: STALL_TIMEOUT_MS,
     stallWatch: stallWatch,
+    runWithStall: runWithStall,
     copy: copy,
     encodeCanvas: encodeCanvas,
     prepareImage: prepareImage,

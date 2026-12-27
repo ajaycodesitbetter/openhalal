@@ -1641,6 +1641,46 @@ test('the cut-list notice stays next to the verdict after confirming, in the pag
     'and it is in the interface language');
 });
 
+// The cut-list line belongs to the photo it came from: it shows during the review and
+// after confirming, it survives an edit to the same photo's text, and a text from
+// another source never inherits it.
+test('the cut-list notice follows its own photo, through the review and an edit', async () => {
+  const ocr = makeOcr('sucre, gelatine de porc, arome');
+  ocr.recognise = async () => ({ text: 'sucre, gelatine de porc, arome', confidence: 90, truncated: true });
+  const p = await open({
+    ocr,
+    fetch: (url) => (String(url).includes('rules.json')
+      ? Promise.resolve({ json: async () => RULES })
+      : Promise.resolve({ json: async () => ({ status: 1, product: {
+        product_name: 'Gummies', ingredients_text: 'sucre, gelatine de porc, arome',
+        labels_tags: [], additives_tags: [], ingredients_tags: [] } }) })),
+  });
+
+  await p.photo();
+  assert.equal(p.state().review, true, 'the cut text is in review');
+  assert.ok(/check the end of the list/i.test(p.$('photo-warning').textContent || ''),
+    'the line is on the review card while the reader decides');
+
+  p.click('photo-check');
+  await tick();
+  assert.ok(/check the end of the list/i.test(p.$('out').innerHTML || ''),
+    'and next to the verdict after confirming');
+
+  p.typeText('sucre, gelatine de porc, aromes');
+  await tick();
+  assert.ok(/check the end of the list/i.test(p.$('photo-warning').textContent || ''),
+    'an edit to the same photo text keeps it');
+
+  p.click('photo-cancel');
+  await tick();
+  p.$('ean').value = '3017620422003';
+  p.click('go');
+  await tick();
+  await tick();
+  assert.ok(!/check the end of the list/i.test(p.$('out').innerHTML || ''),
+    'a text from another source does not inherit it');
+});
+
 // The name field belongs to the panel: once the panel is gone, an edited name is not
 // still "dirty", so the next product gets its suggestion instead of a blank field.
 test('a name typed before the box was cleared does not blank the next product name', async () => {

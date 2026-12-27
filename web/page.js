@@ -532,6 +532,9 @@
       notice = null;
     }
     draft = next;
+    // The cut-list line belongs to the photo it came from: a draft that is not a photo's
+    // does not inherit it.
+    if (!next.photo) truncatedPhoto = false;
     // A new state is the thing the next result will belong to, so the panel may show again.
     requestHidResult = false;
     remember(draft.kind === 'photoPending' ? { text: draft.text, shown: draft.shown } : null);
@@ -717,8 +720,10 @@
     ar: '\u0643\u0627\u0646\u062a \u0627\u0644\u0635\u0648\u0631\u0629 \u062a\u062d\u062a\u0648\u064a \u0639\u0644\u0649 \u0646\u0635 \u0623\u0637\u0648\u0644 \u0645\u0646 \u0627\u0644\u0645\u062a\u0627\u062d: \u062a\u062d\u0642\u0651\u0642 \u0645\u0646 \u0646\u0647\u0627\u064a\u0629 \u0627\u0644\u0642\u0627\u0626\u0645\u0629.',
   };
   const cutNotice = () => CUT_NOTICE[$('lang').value] || CUT_NOTICE.en;
-  // The text that was cut, so the line can follow that text and no other.
-  let truncatedText = null;
+  // Whether the photo this verdict came from was cut, which is a fact about the source,
+  // not about the words: an edit keeps the line, and text from anywhere else never
+  // inherits it. Cleared when the draft stops being a photo's.
+  let truncatedPhoto = false;
 
   function renderNotice() {
     const el = $('photo-status');
@@ -746,7 +751,9 @@
     const open = draft.kind === 'photoPending';
     $('photo-review').hidden = !open;
     if (!open) return;
-    $('photo-warning').textContent = photoWarning();
+    // The cut-list line is shown while the text is still in review as well as next to
+    // the verdict, because the reader confirms it from this card.
+    $('photo-warning').textContent = truncatedPhoto ? photoWarning() + ' ' + cutNotice() : photoWarning();
     $('photo-check').textContent = uiText('photoConfirm', 'Check this text');
     $('photo-cancel').textContent = uiText('photoCancel', 'Discard the photo text');
   }
@@ -762,7 +769,7 @@
     const { r, product } = shown;
     const sub = SUBS[L][r.verdict] || '';
     const warning = draft.photo ? `<p class="photo-verdict-warning">${esc(photoWarning())}</p>` : '';
-    const cut = truncatedText && draft.text === truncatedText
+    const cut = truncatedPhoto && draft.photo
       ? `<p class="photo-verdict-warning">${esc(cutNotice())}</p>`
       : '';
     $('out').innerHTML =
@@ -1037,13 +1044,13 @@
       return;
     }
     finishRequest(request);
+    // Set before the commit so the review card the commit draws already carries the line.
+    truncatedPhoto = Boolean(result.truncated);
     commit({ text: result.text, kind: 'photoPending', photo: true, confidence: result.confidence, fromPhoto: true });
     resetEditor();
     // A cut list is worse than a doubtful read: the end of it was never seen. Either way
     // the text is under review, and the line says which of the two it is.
-    if (result.truncated) {
-      truncatedText = result.text;
-    } else if (Number.isFinite(result.confidence) && result.confidence < 60) {
+    if (!result.truncated && Number.isFinite(result.confidence) && result.confidence < 60) {
       setNotice({ source: 'ocr', key: 'hard' });
     }
     $('ing').focus();

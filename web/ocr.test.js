@@ -286,23 +286,29 @@ test('a worker that arrives after the timeout is terminated, and a retry gets it
   await assert.rejects(() => OCR.openWorker(() => Promise.reject(new Error('boom')), 1000), /boom/);
 });
 
-// A read that keeps reporting progress is not cut off by the stall deadline: the deadline
-// is time without progress, not a wall clock.
-test('a read that keeps reporting progress is not cut off by the stall deadline', async () => {
-  const watch = OCR.stallWatch(60);
-  const timer = setInterval(watch.arm, 15);
-  watch.arm();
-  const finished = new Promise((resolve) => setTimeout(() => resolve('done'), 220));
-  const winner = await Promise.race([finished, watch.promise.then(() => 'stalled', () => 'stalled')]);
-  clearInterval(timer);
-  watch.stop();
-  assert.equal(winner, 'done', 'the read is still going after several deadlines of progress');
+// The deadline covers the whole path, so a cold start that keeps reporting progress is
+// not cut off: this drives the same orchestration recognise uses, with a slow start.
+test('a slow start that keeps reporting progress is not cut off by the stall deadline', async () => {
+  const started = Date.now();
+  const result = await OCR.runWithStall(async (control) => {
+    for (let step = 0; step < 40; step += 1) {
+      control.arm();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    return 'read';
+  }, { stallMs: 50 });
+  assert.equal(result, 'read', 'a start that keeps reporting progress is not cut off');
+  assert.ok(Date.now() - started >= 200, 'and it really did run past several deadlines');
 });
 
-// A read that stops reporting progress fails at the deadline, so a wedged worker does
-// not hold the queue.
-test('a read that stops reporting progress fails at the stall deadline', async () => {
-  const watch = OCR.stallWatch(30);
-  watch.arm();
-  await assert.rejects(watch.promise, /timeout/);
+// The same orchestration, with a start that says nothing: the deadline fires, which is
+// what a wedged worker deserves.
+test('a hung start with no progress fails at the stall deadline', async () => {
+  await assert.rejects(
+    () => OCR.runWithStall(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return 'read';
+    }, { stallMs: 40 }),
+    /timeout/,
+  );
 });
