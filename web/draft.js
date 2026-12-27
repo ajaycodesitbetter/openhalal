@@ -364,7 +364,9 @@
       // the reading rather than about who confirmed it, so a review that starts here still
       // knows the end of the list was never seen.
       return commit(state, { text: value, kind: 'photoPending', photo: true,
-        truncated: Boolean((extra && extra.truncated === true) || state.truncated === true),
+        // Only what the link itself carried. The draft this lands on may be a different
+        // text with its own reading, and copying its marker said a complete list had been cut.
+        truncated: Boolean(extra && extra.truncated === true),
         // The text is still the link's text even though the page remembers it as a photo's,
         // so that fact comes with it, and the line survives the confirmation recognition forces.
         linked: Boolean(extra && extra.linked === true) });

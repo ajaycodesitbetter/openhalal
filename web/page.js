@@ -997,10 +997,15 @@
   }
 
   function onEdit(event) {
+    const value = $('ing').value;
+    // An event that changed nothing is not an edit, whatever dispatched it and however
+    // trusted it looks: selecting a character and typing the same character again leaves the
+    // text alone, and treating that as an edit dropped a barcode's tags and made the verdict a
+    // claim about the words. It does not abandon a request either, because nothing moved.
+    if (value === draft.text) return;
     // A keystroke is the newest thing the reader did, so anything still in flight
     // was just invalidated: it may no longer report or commit.
     abandonRequest();
-    const value = $('ing').value;
     const before = captureFor($('ing'));
     previousEdit = null;
     // A field that already disagreed with the draft before this edit was changed
@@ -1010,10 +1015,6 @@
     // An untrusted edit is not the reader's either, whatever the field agreed with
     // before it: the same rule as a missing capture, and it fails towards review.
     if (!event.isTrusted || !editorFocused || OpenHalalDraft.unauthored(draft, before, capturesPreEdit)) {
-      // An event that changed nothing is not an edit, whatever dispatched it. Treating one as
-      // an edit turned a barcode draft into typed text and dropped the tags that made the
-      // verdict, with the reader's text untouched.
-      if (value === draft.text) return;
       const next = OpenHalalDraft.reconcile(draft, value);
       adoptState(next === draft ? OpenHalalDraft.edit(draft, value) : next);
       clearCopyFeedback();
@@ -1168,7 +1169,7 @@
         key: 'photoFailureHelp',
         // English has no UI entry of its own: the page's English is the fallback, and the
         // module's reason goes in front of whichever language answers.
-        fallback: 'Edit the text, or press Check, to check what is in the box.',
+        fallback: 'Edit the text, or clear the barcode field and press Check, to check the words.',
         prefix: said,
         kind: 'err',
       });
@@ -1296,10 +1297,11 @@
           kind: 'err' });
         return;
       }
-      // The reader may have typed another code while this lookup was out. The answer belongs
+      // The reader may have typed another code while this lookup was out. An answer belongs
       // to the code that was asked for, not to whatever is in the field now, so it is dropped
-      // rather than shown beside a code it does not describe. Two reviewers named this
-      // sequence and a test settled it: the older product landed beside the new digits.
+      // rather than shown beside digits it does not describe. A failure is different: its line
+      // says what the lookup found and what Check will do with the field, and neither of those
+      // claims anything about the new code.
       if ($('ean').value.replace(/\D/g, '') !== code) {
         finishRequest(request);
         return;
