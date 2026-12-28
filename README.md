@@ -252,6 +252,7 @@ Thank you to everyone who improved OpenHalal:
 - [@anjalimishra-0007](https://github.com/anjalimishra-0007): the Swift package for iOS and macOS (#163)
 - [@cxi09l](https://github.com/cxi09l): the web demo in French and Arabic (#157)
 - [@SharanyaVermaRaj](https://github.com/SharanyaVermaRaj): microbial rennet in Czech, Polish and German (#158)
+- [@ajaycodesitbetter](https://github.com/ajaycodesitbetter): read the ingredient list from a photo in the web demo (#171)
 
 Your name goes here with your first merged pull request.
 
